@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "wait": {
+    "mode": "adaptive",
+    "interval_ms": 500
+  },
+  "limits": {
+    "subscriptions": 32,
+    "streams": 32,
+    "fanout": 24,
+    "queue_events": 64,
+    "queue_bytes": 262144
+  },
+  "journal": {
+    "sync": true,
+    "recent": 1024,
+    "max_bytes": 16777216
+  },
+  "observe": {
+    "samples": 48,
+    "task_limit": 128
+  }
+}
