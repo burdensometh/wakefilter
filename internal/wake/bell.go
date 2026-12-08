@@ -98,6 +98,13 @@ func (b *Bell) Stats() Stats {
 
 // Wait has one consumer. Producers only touch the Bell through Signal and the
 // lifecycle methods. The subscription queue remains the owner of actual work.
+//
+// The warm pass is a one-shot: SelectorChanged arms it so the single reader
+// gets one extra scheduling pass to re-check the queue after a generation
+// change. The armed flag is consumed here (and also cleared by Progress and
+// Reconfigure), so an empty queue can never leave the adaptive path spinning:
+// after the single yield the next Wait blocks on the notification channel,
+// timer, or shutdown instead of looping.
 func (b *Bell) Wait(ctx context.Context, closed <-chan struct{}, settings policy.Wait, paused bool) bool {
 	if ctx.Err() != nil {
 		return false
@@ -107,7 +114,7 @@ func (b *Bell) Wait(ctx context.Context, closed <-chan struct{}, settings policy
 		return false
 	default:
 	}
-	if settings.Mode == policy.Adaptive && !paused && b.warm.Load() {
+	if settings.Mode == policy.Adaptive && !paused && b.warm.CompareAndSwap(true, false) {
 		b.position.Store(uint32(Yielding))
 		runtime.Gosched()
 		b.yields.Add(1)

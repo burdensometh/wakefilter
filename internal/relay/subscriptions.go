@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"wakefilter/internal/policy"
 	"wakefilter/internal/routes"
 	"wakefilter/internal/wake"
 )
@@ -110,16 +109,18 @@ func (s *Server) SetState(id uint64, target routes.State) (Subscription, error) 
 	}
 	bell := s.bells[id]
 	if old != target {
-		s.signalStateChange(sub, bell)
+		// Every real transition must kick the single reader immediately. This
+		// is essential when resuming a paused subscription that retains a
+		// backlog: adaptive waits have no timer, and the reader may already
+		// have consumed the coalesced token from an earlier notification, so
+		// skipping the kick would leave receipted frames undelivered until a
+		// later publication. The cap-one token only coalesces wakeups; the
+		// server mutex serializes the state change against Take, and queue
+		// pops are FIFO with a single reader, so backlog is delivered once in
+		// receipt order.
+		bell.Signal()
 	}
 	return view(sub, bell, true), nil
-}
-
-func (s *Server) signalStateChange(sub *routes.Subscription, bell *wake.Bell) {
-	if sub.State() == routes.Active && sub.Pending() > 0 && s.policy.Current().Wait.Mode == policy.Adaptive {
-		return
-	}
-	bell.Signal()
 }
 
 func (s *Server) Delete(id uint64) (Subscription, error) {
