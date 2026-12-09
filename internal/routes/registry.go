@@ -60,6 +60,7 @@ func (r *Registry) Add(name string, filter Filter, now time.Time) (*Subscription
 	sub := &Subscription{
 		id:         r.lastID,
 		generation: 1,
+		version:    1,
 		state:      Active,
 		name:       name,
 		filter:     filter,

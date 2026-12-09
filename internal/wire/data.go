@@ -1,6 +1,9 @@
 package wire
 
 import (
+	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
 
@@ -76,7 +79,7 @@ func (a *API) state(writer http.ResponseWriter, req *http.Request) {
 		a.error(writer, err)
 		return
 	}
-	sub, err := a.relay.SetState(id, input.State)
+	sub, err := a.relay.SetState(id, input)
 	if err != nil {
 		a.error(writer, err)
 		return
@@ -109,7 +112,32 @@ func (a *API) remove(writer http.ResponseWriter, req *http.Request) {
 		a.error(writer, err)
 		return
 	}
-	sub, err := a.relay.Delete(id)
+	var input relay.Retire
+	if req.Body != nil {
+		body := http.MaxBytesReader(writer, req.Body, 1024)
+		defer body.Close()
+		raw, readErr := io.ReadAll(body)
+		if readErr != nil {
+			a.error(writer, invalidInput(readErr))
+			return
+		}
+		if len(raw) > 0 {
+			media, _, mediaErr := mime.ParseMediaType(req.Header.Get("Content-Type"))
+			if mediaErr != nil || media != "application/json" {
+				a.error(writer, &inputError{
+					status: http.StatusUnsupportedMediaType,
+					code:   "content_type",
+					cause:  errors.New("Content-Type must be application/json"),
+				})
+				return
+			}
+			if err := decodeRaw(raw, &input); err != nil {
+				a.error(writer, invalidInput(err))
+				return
+			}
+		}
+	}
+	sub, err := a.relay.Delete(id, input)
 	if err != nil {
 		a.error(writer, err)
 		return

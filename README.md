@@ -36,16 +36,24 @@ curl -fsS http://127.0.0.1:7421/v1/receipts/1
 | `POST /v1/batches` | Accept `{events:[...]}` with up to 32 items. All items share one admission decision and receive a contiguous sequence range in array order. |
 | `POST /v1/batches/preview` | Read per-item matched counts and the first capacity failure. A later commit evaluates live capacity again. |
 | `POST /v1/subscriptions` | Create `{name?,selector:{include:[...],exclude?:[...]}}`. |
-| `GET /v1/subscriptions/{id}` | Read selector generation, queue sequence range, per-generation spans, write counters, and wait state. |
-| `PUT /v1/subscriptions/{id}/selector` | Set `{expected_generation?,selector}`. The new generation applies to subsequent admissions. |
-| `PUT /v1/subscriptions/{id}/state` | Set `{"state":"paused"}` or `{"state":"active"}`. Paused subscriptions continue to accept matches and retain their connected reader. |
+| `GET /v1/subscriptions/{id}` | Read selector generation, resource version, queue sequence range, per-generation spans, write counters, and wait state. |
+| `PUT /v1/subscriptions/{id}/selector` | Set `{expected_generation?,expected_version?,request_id?,selector}`. The new generation applies to subsequent admissions. |
+| `PUT /v1/subscriptions/{id}/state` | Set `{expected_version?,request_id?,"state":"paused"}` or `{"state":"active"}`. Paused subscriptions continue to accept matches and retain their connected reader. |
 | `GET /v1/subscriptions/{id}/stream` | Attach one reader and receive `open`, `event`, and on retirement an `end` frame. |
-| `DELETE /v1/subscriptions/{id}` | Retire the subscription, discard its queued backlog, and terminate its stream. |
+| `DELETE /v1/subscriptions/{id}` | Retire the subscription, discard its queued backlog, and terminate its stream. The optional body is `{expected_version?,request_id?}`. |
 | `GET /health` | Return data admission readiness. |
 
 Topics are dot-separated nonempty lower-case components with digits, underscores and hyphens allowed. `*` matches one component and terminal `**` matches zero or more. An exclude rule wins over includes. A match is counted once per subscription even if several expressions cover it.
 
 An event receives its sequence after all current matches have capacity and the receipt has been added to the journal. One full target rejects the publication in its entirety. Rejection consumes no sequence. Accepted events with zero target subscriptions still have a receipt. A queued entry retains the generation it matched. A selector change does not rematch old entries. Payloads are best-effort, in-memory deliveries and only receipt metadata persists. When a connection breaks during an event write, the attempted frame has an uncertain client outcome and is not put back automatically. Read identity and connection identity are in the opening frame; an event frame contains its admission sequence and match generation.
+
+### Concurrent subscription maintenance
+
+Every subscription view carries a monotonic `version`. It starts at 1 and advances once per actual state change: selector replacement, pause, resume, and retirement. A repeated transition that changes nothing (for example pausing an already paused subscription) does not advance it. `generation` remains the selector-only value stamped on queued frames and is independent of `version`.
+
+Selector, state, and delete requests may carry `expected_version`. When it is nonzero and differs from the subscription's current version, the request fails with `409 conflict` and applies no state change. This lets an operator act on the state they observed: a request prepared against an earlier version is rejected once another operator has replaced the selector, paused, resumed, or retired the subscription. A stale request never disturbs existing receipts or the attached stream, which keeps receiving whatever the live subscription admits. Omitting `expected_version` keeps the unconditional behavior.
+
+Each mutating request may carry a client-chosen `request_id` (up to 128 bytes). The first successful request with an ID stores its exact response under that ID, scoped to the subscription. Retrying the same request — even after other operators have changed the subscription in the meantime — replays the stored result with its original `200` status and causes no second state change. Reusing a completed `request_id` with a different request body fails with `400`. Idempotency records are in-memory and retained past retirement, so a retried delete returns the original retirement result instead of a missing-subscription error; a process restart clears them.
 
 ## Operator listener
 

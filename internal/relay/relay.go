@@ -23,6 +23,7 @@ type Server struct {
 	journal    *journal.Store
 	routes     *routes.Registry
 	bells      map[uint64]*wake.Bell
+	requests   map[uint64]*requestLedger
 	policy     *policy.Store
 	limits     policy.Limits
 	started    time.Time
@@ -65,12 +66,13 @@ func New(settings policy.Settings, receipts *journal.Store) *Server {
 	now := time.Now().UTC()
 	limits := settings.Limits
 	return &Server{
-		journal: receipts,
-		routes:  routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
-		bells:   make(map[uint64]*wake.Bell),
-		policy:  policy.NewStore(settings.Wait, now),
-		limits:  limits,
-		started: now,
+		journal:  receipts,
+		routes:   routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
+		bells:    make(map[uint64]*wake.Bell),
+		requests: make(map[uint64]*requestLedger),
+		policy:   policy.NewStore(settings.Wait, now),
+		limits:   limits,
+		started:  now,
 	}
 }
 
@@ -108,6 +110,6 @@ func (s *Server) Stop() {
 	s.stopping = true
 	now := time.Now().UTC()
 	for _, subscription := range s.routes.All() {
-		s.retire(subscription.ID(), now)
+		s.retire(subscription.ID(), 0, "", now, "shutdown")
 	}
 }

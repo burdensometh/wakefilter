@@ -66,7 +66,7 @@ func (a *API) error(writer http.ResponseWriter, err error) {
 		a.problem(writer, http.StatusGone, "expired", err.Error(), nil)
 	case errors.Is(err, observe.ErrIncomparable), errors.Is(err, observe.ErrSeriesSize):
 		a.problem(writer, http.StatusUnprocessableEntity, "incomparable", err.Error(), nil)
-	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict):
+	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrVersion), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict):
 		a.problem(writer, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, relay.ErrClosing), errors.Is(err, relay.ErrStreams), errors.Is(err, routes.ErrLimit):
 		a.problem(writer, http.StatusServiceUnavailable, "unavailable", err.Error(), nil)
@@ -105,10 +105,15 @@ func decode(writer http.ResponseWriter, req *http.Request, maxBytes int, target 
 		}
 		return invalidInput(err)
 	}
-	if err := policy.DecodeObject(data, target); err != nil {
+	if err := decodeRaw(data, target); err != nil {
 		return invalidInput(err)
 	}
 	return nil
+}
+
+// decodeRaw applies the strict object decoding used at every JSON boundary.
+func decodeRaw(data []byte, target any) error {
+	return policy.DecodeObject(data, target)
 }
 
 func pathID(req *http.Request, name string) (uint64, error) {

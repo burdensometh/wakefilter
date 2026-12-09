@@ -141,9 +141,83 @@ def smoke(ready):
     }, sort_keys=True))
 
 
+def concurrency(ready):
+    data = ready["data_url"]
+    sub = call(data, "/v1/subscriptions", "POST", {
+        "name": "concurrent",
+        "selector": {"include": ["site.**"]},
+    }, 201)
+    path = f"/v1/subscriptions/{sub['id']}"
+    assert sub["version"] == 1 and sub["generation"] == 1, sub
+
+    # Pause with an observed-version precondition; a stale prepared request
+    # must then be rejected without changing live state.
+    paused = call(data, path + "/state", "PUT", {
+        "expected_version": 1, "request_id": "pause-a", "state": "paused",
+    })
+    assert paused["version"] == 2, paused
+    call(data, path + "/state", "PUT", {
+        "expected_version": 1, "state": "active",
+    }, 409)
+    assert call(data, path)["state"] == "paused"
+
+    # Retrying the completed pause, even after another operator resumes,
+    # replays the original result and causes no second state change.
+    call(data, path + "/state", "PUT", {"state": "active"})
+    replay = call(data, path + "/state", "PUT", {
+        "expected_version": 1, "request_id": "pause-a", "state": "paused",
+    })
+    assert replay["version"] == 2 and replay["state"] == "paused", replay
+    live = call(data, path)
+    assert live["version"] == 3 and live["state"] == "active", live
+
+    # A reused request id with a different operation body is a 400, not a replay.
+    call(data, path + "/state", "PUT", {
+        "request_id": "pause-a", "state": "active",
+    }, 400)
+
+    # Selector replacement bumps both generation and resource version; stale
+    # generation and stale version preconditions are independently rejected.
+    replaced = call(data, path + "/selector", "PUT", {
+        "expected_generation": 1, "expected_version": 3,
+        "request_id": "selector-a",
+        "selector": {"include": ["site.north.**"]},
+    })
+    assert replaced["generation"] == 2 and replaced["version"] == 4, replaced
+    call(data, path + "/selector", "PUT", {
+        "expected_generation": 1, "selector": {"include": ["site.south.**"]},
+    }, 409)
+    call(data, path + "/selector", "PUT", {
+        "expected_version": 3, "selector": {"include": ["site.south.**"]},
+    }, 409)
+    selector_replay = call(data, path + "/selector", "PUT", {
+        "expected_generation": 1, "expected_version": 3,
+        "request_id": "selector-a",
+        "selector": {"include": ["site.north.**"]},
+    })
+    assert selector_replay["generation"] == 2 and selector_replay["version"] == 4, selector_replay
+
+    # Idempotent delete survives retirement: the retry returns the original
+    # result while a fresh delete reports the subscription as missing.
+    retired = call(data, path, "DELETE", {
+        "expected_version": 4, "request_id": "delete-a",
+    })
+    assert retired["state"] == "retired" and retired["version"] == 5, retired
+    delete_replay = call(data, path, "DELETE", {"request_id": "delete-a"})
+    assert delete_replay == retired, delete_replay
+    call(data, path, "DELETE", None, 404)
+    print(json.dumps({
+        "pid": ready["pid"],
+        "subscription": sub["id"],
+        "final_version": retired["version"],
+        "status": "concurrency smoke passed",
+    }, sort_keys=True))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
     options = parser.parse_args()
     with launch(options.binary) as service:
         smoke(service)
+        concurrency(service)

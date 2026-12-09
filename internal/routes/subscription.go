@@ -14,6 +14,7 @@ var (
 	ErrOwner         = errors.New("stream no longer owns subscription")
 	ErrRetired       = errors.New("subscription has retired")
 	ErrGeneration    = errors.New("subscription generation changed")
+	ErrVersion       = errors.New("subscription version changed")
 	ErrSequenceSpace = errors.New("subscription identity space exhausted")
 )
 
@@ -28,6 +29,7 @@ const (
 type Subscription struct {
 	id         uint64
 	generation uint64
+	version    uint64
 	filter     Filter
 	name       string
 	state      State
@@ -54,6 +56,7 @@ type View struct {
 	ID         uint64    `json:"id"`
 	Name       string    `json:"name,omitempty"`
 	Generation uint64    `json:"generation"`
+	Version    uint64    `json:"version"`
 	Selector   Selector  `json:"selector"`
 	State      State     `json:"state"`
 	Reader     uint64    `json:"reader,omitempty"`
@@ -66,6 +69,7 @@ type View struct {
 
 func (s *Subscription) ID() uint64              { return s.id }
 func (s *Subscription) State() State            { return s.state }
+func (s *Subscription) Version() uint64         { return s.version }
 func (s *Subscription) Closed() <-chan struct{} { return s.closed }
 func (s *Subscription) Pending() int            { return s.queue.length }
 
@@ -74,6 +78,7 @@ func (s *Subscription) View(includeSpans bool) View {
 		ID:         s.id,
 		Name:       s.name,
 		Generation: s.generation,
+		Version:    s.version,
 		State:      s.state,
 		Selector:   s.filter.View(),
 		Reader:     s.reader,
@@ -88,6 +93,24 @@ func (s *Subscription) View(includeSpans bool) View {
 	return view
 }
 
+// CheckVersion enforces the observed-state precondition. A zero expected
+// version opts out, matching the expected-generation convention.
+func (s *Subscription) CheckVersion(expected uint64) error {
+	if expected != 0 && expected != s.version {
+		return ErrVersion
+	}
+	return nil
+}
+
+// bumpVersion advances the resource version after an actual state change.
+func (s *Subscription) bumpVersion() error {
+	if s.version == math.MaxUint64 {
+		return ErrSequenceSpace
+	}
+	s.version++
+	return nil
+}
+
 func (s *Subscription) Replace(expected uint64, next Filter, now time.Time) error {
 	if expected != 0 && expected != s.generation {
 		return ErrGeneration
@@ -95,25 +118,32 @@ func (s *Subscription) Replace(expected uint64, next Filter, now time.Time) erro
 	if s.generation == math.MaxUint64 {
 		return ErrSequenceSpace
 	}
+	if err := s.bumpVersion(); err != nil {
+		return err
+	}
 	s.generation++
 	s.filter = next
 	s.modified = now
 	return nil
 }
 
-func (s *Subscription) ChangeState(state State, now time.Time) (State, error) {
+func (s *Subscription) ChangeState(state State, now time.Time) (State, bool, error) {
 	old := s.state
 	if old == Retired {
-		return old, ErrRetired
+		return old, false, ErrRetired
 	}
 	if state != Active && state != Paused {
-		return old, errors.New("state must be active or paused")
+		return old, false, errors.New("state must be active or paused")
 	}
 	if old != state {
+		if err := s.bumpVersion(); err != nil {
+			return old, false, err
+		}
 		s.state = state
 		s.modified = now
+		return old, true, nil
 	}
-	return old, nil
+	return old, false, nil
 }
 
 func (s *Subscription) Attach(reader uint64) error {
@@ -170,6 +200,9 @@ func (s *Subscription) Written(reader, seq uint64, completed bool) {
 }
 
 func (s *Subscription) retire(now time.Time) {
+	if s.state != Retired {
+		_ = s.bumpVersion()
+	}
 	s.state = Retired
 	s.modified = now
 	s.stats.Discarded += uint64(s.queue.clear())

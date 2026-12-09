@@ -31,7 +31,7 @@ func TestAdmissionCommitAndUnchangedBacklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer read.Close()
-	if _, err := broker.SetState(sub.ID, routes.Paused); err != nil {
+	if _, err := broker.SetState(sub.ID, SetState{State: routes.Paused}); err != nil {
 		t.Fatal(err)
 	}
 	item := routes.Input{Topic: "in.one", Payload: []byte("42")}
@@ -51,7 +51,7 @@ func TestAdmissionCommitAndUnchangedBacklog(t *testing.T) {
 	if _, err := broker.Replace(sub.ID, Replace{Expected: 1, Selector: routes.Selector{Include: []string{"in.two"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.SetState(sub.ID, routes.Active); err != nil {
+	if _, err := broker.SetState(sub.ID, SetState{State: routes.Active}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
