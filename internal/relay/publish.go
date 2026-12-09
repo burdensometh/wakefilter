@@ -52,6 +52,7 @@ func (s *Server) Publish(input routes.Input) (journal.Receipt, error) {
 	}
 	now := time.Now().UTC()
 	revision := s.policy.Current()
+	effectiveMode := s.effectiveWaitLocked(now).Mode
 	receipt, err := s.journal.Append(func(sequence uint64) journal.Receipt {
 		return journal.Receipt{
 			Sequence:       sequence,
@@ -68,7 +69,7 @@ func (s *Server) Publish(input routes.Input) (journal.Receipt, error) {
 		s.counts.LedgerRefused++
 		return journal.Receipt{}, err
 	}
-	s.dispatch(draft, match, receipt, revision.Wait.Mode)
+	s.dispatch(draft, match, receipt, effectiveMode)
 	return receipt, nil
 }
 

@@ -116,7 +116,7 @@ func (s *Server) SetState(id uint64, target routes.State) (Subscription, error) 
 }
 
 func (s *Server) signalStateChange(sub *routes.Subscription, bell *wake.Bell) {
-	if sub.State() == routes.Active && sub.Pending() > 0 && s.policy.Current().Wait.Mode == policy.Adaptive {
+	if sub.State() == routes.Active && sub.Pending() > 0 && s.effectiveWaitLocked(time.Now().UTC()).Mode == policy.Adaptive {
 		return
 	}
 	bell.Signal()

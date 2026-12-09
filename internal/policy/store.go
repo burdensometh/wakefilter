@@ -21,6 +21,7 @@ type Revision struct {
 	AppliedAt    time.Time `json:"applied_at"`
 	Reason       string    `json:"reason,omitempty"`
 	RestoredFrom uint64    `json:"restored_from,omitempty"`
+	TrialID      uint64    `json:"trial_id,omitempty"`
 }
 
 type Change struct {
@@ -121,6 +122,31 @@ func (s *Store) Restore(request Restore, now time.Time) (Revision, error) {
 		AppliedAt:    now,
 		Reason:       request.Reason,
 		RestoredFrom: previous.Number,
+	}), nil
+}
+
+// CommitWait appends a revision carrying an explicit wait strategy. It is used
+// by trial confirmation and trial expiry/cancellation restoration, where the
+// caller has already performed the lifecycle and fencing checks. TrialID links
+// the revision back to its trial record; zero means an ordinary commit.
+func (s *Store) CommitWait(wait Wait, now time.Time, reason string, trialID uint64) (Revision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := wait.Validate(); err != nil {
+		return s.current, err
+	}
+	if len(reason) > 256 {
+		reason = reason[:256]
+	}
+	if s.current.Number == math.MaxUint64 {
+		return s.current, ErrExhausted
+	}
+	return s.commit(Revision{
+		Number:    s.current.Number + 1,
+		Wait:      wait,
+		AppliedAt: now,
+		Reason:    reason,
+		TrialID:   trialID,
 	}), nil
 }
 

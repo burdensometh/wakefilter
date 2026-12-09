@@ -24,6 +24,8 @@ type Server struct {
 	routes     *routes.Registry
 	bells      map[uint64]*wake.Bell
 	policy     *policy.Store
+	trials     *policy.TrialBook
+	trialStop  chan struct{}
 	limits     policy.Limits
 	started    time.Time
 	streams    int
@@ -52,6 +54,7 @@ type Status struct {
 	StartedAt     time.Time       `json:"started_at"`
 	Running       bool            `json:"running"`
 	Policy        policy.Revision `json:"policy"`
+	Trial         *policy.Trial   `json:"trial,omitempty"`
 	Limits        policy.Limits   `json:"limits"`
 	Journal       journal.Status  `json:"journal"`
 	Subscriptions int             `json:"subscriptions"`
@@ -64,14 +67,18 @@ type Status struct {
 func New(settings policy.Settings, receipts *journal.Store) *Server {
 	now := time.Now().UTC()
 	limits := settings.Limits
-	return &Server{
-		journal: receipts,
-		routes:  routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
-		bells:   make(map[uint64]*wake.Bell),
-		policy:  policy.NewStore(settings.Wait, now),
-		limits:  limits,
-		started: now,
+	server := &Server{
+		journal:   receipts,
+		routes:    routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
+		bells:     make(map[uint64]*wake.Bell),
+		policy:    policy.NewStore(settings.Wait, now),
+		trials:    policy.NewTrialBook(),
+		trialStop: make(chan struct{}),
+		limits:    limits,
+		started:   now,
 	}
+	go server.runTrialReaper()
+	return server
 }
 
 func (s *Server) Journal() *journal.Store { return s.journal }
@@ -79,6 +86,7 @@ func (s *Server) Journal() *journal.Store { return s.journal }
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_ = s.sweepTrialsLocked(time.Now().UTC())
 	all := s.routes.All()
 	result := Status{
 		StartedAt:     s.started,
@@ -89,6 +97,9 @@ func (s *Server) Status() Status {
 		Subscriptions: len(all),
 		Streams:       s.streams,
 		Counters:      s.counts,
+	}
+	if trial, ok := s.trials.Active(); ok {
+		result.Trial = &trial
 	}
 	for _, subscription := range all {
 		view := subscription.View(false)
@@ -106,6 +117,7 @@ func (s *Server) Stop() {
 		return
 	}
 	s.stopping = true
+	close(s.trialStop)
 	now := time.Now().UTC()
 	for _, subscription := range s.routes.All() {
 		s.retire(subscription.ID(), now)

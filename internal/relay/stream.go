@@ -78,7 +78,7 @@ func (r *Stream) Next(ctx context.Context) (routes.Frame, error) {
 		r.server.mu.Lock()
 		frame, ready, err := r.sub.Take(r.reader)
 		paused := r.sub.State() == routes.Paused
-		wait := r.server.policy.Current().Wait
+		wait := r.server.effectiveWaitLocked(time.Now().UTC())
 		if ready {
 			r.bell.Progress()
 		}

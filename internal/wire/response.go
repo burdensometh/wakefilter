@@ -60,13 +60,13 @@ func (a *API) error(writer http.ResponseWriter, err error) {
 		a.problem(writer, http.StatusTooManyRequests, admission.Reason, err.Error(), admission)
 	case errors.As(err, &validation), errors.Is(err, relay.ErrInput), errors.Is(err, routes.ErrName):
 		a.problem(writer, http.StatusBadRequest, "invalid", err.Error(), nil)
-	case errors.Is(err, routes.ErrUnknown), errors.Is(err, journal.ErrMissing), errors.Is(err, observe.ErrUnknown), errors.Is(err, errMissingConnection):
+	case errors.Is(err, routes.ErrUnknown), errors.Is(err, journal.ErrMissing), errors.Is(err, observe.ErrUnknown), errors.Is(err, errMissingConnection), errors.Is(err, policy.ErrTrialUnknown):
 		a.problem(writer, http.StatusNotFound, "not_found", err.Error(), nil)
 	case errors.Is(err, journal.ErrGone), errors.Is(err, observe.ErrExpired), errors.Is(err, policy.ErrExpired), errors.Is(err, errExpiredConnection):
 		a.problem(writer, http.StatusGone, "expired", err.Error(), nil)
 	case errors.Is(err, observe.ErrIncomparable), errors.Is(err, observe.ErrSeriesSize):
 		a.problem(writer, http.StatusUnprocessableEntity, "incomparable", err.Error(), nil)
-	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict):
+	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict), errors.Is(err, policy.ErrTrialActive), errors.Is(err, policy.ErrTrialFinished):
 		a.problem(writer, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, relay.ErrClosing), errors.Is(err, relay.ErrStreams), errors.Is(err, routes.ErrLimit):
 		a.problem(writer, http.StatusServiceUnavailable, "unavailable", err.Error(), nil)

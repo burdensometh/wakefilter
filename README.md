@@ -55,6 +55,12 @@ An event receives its sequence after all current matches have capacity and the r
 | `GET /v1/policy` and `/v1/policy/history` | Current wait policy and the latest 32 applied revisions. |
 | `PUT /v1/policy` | Set `{expected_revision,mode,interval_ms?,reason?}`. A stale revision yields 409. Unchanged values preserve the revision. |
 | `POST /v1/policy/restore` | Set `{expected_revision,from_revision,reason?}` to restore an earlier wait configuration as a new revision. |
+| `GET /v1/policy/trials` | The active trial (`active`, or `null`) and up to 64 retained trial records, newest first. |
+| `GET /v1/policy/trials/active` | The currently running trial record; 404 when no trial is running. |
+| `GET /v1/policy/trials/{id}` | One trial record: base and candidate waits, window, deadline, status, and outcome revisions. |
+| `POST /v1/policy/trials` | Start a trial `{expected_revision,mode,interval_ms?,duration_ms,reason?}`. `duration_ms` is 100–600000. Returns 201 with the trial; stale `expected_revision` or an already running trial yields 409; invalid fields yield 400. |
+| `POST /v1/policy/trials/{id}/confirm` | Keep the candidate: commit it as a new policy revision and mark the trial `confirmed` with `confirmed_revision`. |
+| `POST /v1/policy/trials/{id}/cancel` | End the trial early and commit the base wait again as a new revision; mark the trial `cancelled` with `restored_revision`. |
 | `GET /v1/subscriptions?retired=true` | Live subscriptions and up to 128 recently retired entries. |
 | `GET /v1/routes/preview?topic=...` | Identify subscriptions a topic would match now. |
 | `GET /v1/receipts?after=0&limit=100` | Recent receipts in sequence order. After an expired nonzero cursor, the response is 410 with current bounds in response headers. |
@@ -73,6 +79,8 @@ An event receives its sequence after all current matches have capacity and the r
 
 Adaptive waiting suits sparse, latency-sensitive feeds. Interval mode checks an active queue on the configured 250–5000 ms interval. Wait settings can be changed while subscriptions and data connections remain active. The online configuration is process-local. Restarting loads the startup file and creates a new revision history.
 
+A wait strategy change can be trialed in the original process before it is kept. `POST /v1/policy/trials` takes the same wait fields as `PUT /v1/policy` plus a bounded `duration_ms` window and the current `expected_revision`; at most one trial runs at a time. While a trial is running, its candidate wait is the effective wait used by every stream loop and by publication signaling, while the committed policy revision (and the `policy_revision` stamped on receipts) stays on the base revision. Confirming a running trial commits the candidate as the next revision and it stays effective (`confirmed_revision` links the record to that revision). If the deadline passes without confirmation, the base wait is committed again as a new revision and the trial becomes `expired` with `restored_revision`; the trial record and the policy history (the restore revision carries `trial_id`) are both queryable. Expiry restoration is fenced by the base revision: if another operator successfully replaced the committed policy after the trial started, expiry marks the trial `superseded` with `superseded_revision`, adds no revision, and never overwrites the newer configuration. Trial start, confirm, cancel, and expiry only reconfigure the per-subscription wait bells; they never close or reopen a data stream. The opening `open` frame, connection identity, and reader identity therefore persist across every transition, and queued and newly accepted events keep their admission sequence order on each stream. Trial records are process-local and retained for the latest 64 trials; like the revision history they are rebuilt from the startup file after a restart.
+
 CPU percentages use one logical CPU as 100%. Process totals come from Linux stat. Task switches and scheduler counters cover common task identities at both endpoints and can be a lower bound when the task set changes. Activity count ranges bracket the process reads and expose concurrent deliveries near the endpoints. An operator can compare these counters with the sequence and connection identifiers independently received by a client.
 
 The receipt file uses a versioned header, length-delimited checksummed frames and contiguous sequences. Synchronous journal writes are enabled by default. Reopen truncates a partial final frame and reports the byte count. Invalid checksums and noncontiguous complete frames cause startup to fail. Compaction writes a separate file and replaces the current path only after the new content is synchronized.
@@ -83,6 +91,7 @@ The receipt file uses a versioned header, length-delimited checksummed frames an
 go test -count=1 ./...
 go build -trimpath -o /tmp/wakefilter ./cmd/wakefilter
 python3 -B scripts/smoke.py --binary /tmp/wakefilter
+python3 -B scripts/trial_smoke.py --binary /tmp/wakefilter
 ```
 
-The build and runtime use only the Go standard library. The public smoke test runs one temporary service, uses real loopback streams, and cleans up the child and its temporary state directory.
+The build and runtime use only the Go standard library. The public smoke test runs one temporary service, uses real loopback streams, and cleans up the child and its temporary state directory. `scripts/trial_smoke.py` drives the trial lifecycle (expiry restore, confirm, cross-operator fence, early cancel) over one persistent stream and checks sequence order and unchanged connection identity.

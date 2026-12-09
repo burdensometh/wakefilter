@@ -126,6 +126,7 @@ func (s *Server) PublishBatch(input BatchRequest) (BatchReceipt, error) {
 	}
 	revision := s.policy.Current()
 	now := time.Now().UTC()
+	effectiveMode := s.effectiveWaitLocked(now).Mode
 	receipts, err := s.journal.AppendBatch(len(drafts), func(index int, sequence uint64) journal.Receipt {
 		draft := drafts[index]
 		return journal.Receipt{
@@ -144,7 +145,7 @@ func (s *Server) PublishBatch(input BatchRequest) (BatchReceipt, error) {
 		return BatchReceipt{}, err
 	}
 	for i, receipt := range receipts {
-		s.dispatch(drafts[i], plan[i], receipt, revision.Wait.Mode)
+		s.dispatch(drafts[i], plan[i], receipt, effectiveMode)
 	}
 	return BatchReceipt{
 		FirstSequence: receipts[0].Sequence,
