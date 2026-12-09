@@ -65,6 +65,80 @@ func TestReplacementAndRingWrap(t *testing.T) {
 	}
 }
 
+func TestRetirementSettlesAttemptedFrameOnce(t *testing.T) {
+	registry := New(1, 4, 4096)
+	filter, _ := Compile(Selector{Include: []string{"x.**"}})
+	sub, err := registry.Add("slow", filter, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Attach(7); err != nil {
+		t.Fatal(err)
+	}
+	sub.Enqueue(Event{Sequence: 1}, 200)
+	sub.Enqueue(Event{Sequence: 2}, 200)
+	frame, ok, err := sub.Take(7)
+	if !ok || err != nil || frame.Event.Sequence != 1 {
+		t.Fatalf("take: %+v %v %v", frame, ok, err)
+	}
+	if counters := sub.View(false).Counters; counters.Inflight != 1 {
+		t.Fatalf("attempted frame not marked inflight: %+v", counters)
+	}
+	// The subscription retires before the write result arrives. The queued
+	// copy is discarded; the attempted copy must not be discarded with it.
+	if _, err := registry.Delete(sub.ID(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sub.Written(7, 1, WriteUnconfirmed)
+	counters := sub.View(false).Counters
+	if counters.Discarded != 1 || counters.Unconfirmed != 1 || counters.Inflight != 0 {
+		t.Fatalf("retirement double-booked the attempted frame: %+v", counters)
+	}
+	if counters.Enqueued != counters.Flushed+counters.Unconfirmed+counters.WriteFailed+counters.Discarded+counters.Inflight {
+		t.Fatalf("counters do not reconcile: %+v", counters)
+	}
+	// A repeated report must not settle the same copy again.
+	if sub.Written(7, 1, WriteFlushed) {
+		t.Fatal("repeat settlement was accepted")
+	}
+	// An admission that races retirement is booked as discarded and never
+	// left inflight or queued.
+	if sub.Enqueue(Event{Sequence: 3}, 200) {
+		t.Fatal("retired subscription accepted a queued frame")
+	}
+	counter := sub.View(false).Counters
+	if counter.Discarded != 2 || counter.Enqueued != 3 || counter.Inflight != 0 {
+		t.Fatalf("late admission was not booked once: %+v", counter)
+	}
+}
+
+func TestDetachSettlesUnreportedAttempt(t *testing.T) {
+	registry := New(1, 2, 4096)
+	filter, _ := Compile(Selector{Include: []string{"x.**"}})
+	sub, err := registry.Add("slow", filter, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Attach(9); err != nil {
+		t.Fatal(err)
+	}
+	sub.Enqueue(Event{Sequence: 1}, 200)
+	if _, _, err := sub.Take(9); err != nil {
+		t.Fatal(err)
+	}
+	if changed := sub.Detach(9); changed != 1 {
+		t.Fatalf("detach reported %d unsettled frames", changed)
+	}
+	counter := sub.View(false).Counters
+	if counter.Unconfirmed != 1 || counter.Inflight != 0 || counter.WriteFailed != 0 {
+		t.Fatalf("detach did not settle the attempt as unconfirmed: %+v", counter)
+	}
+	// The handler may still report after exit; ownership is gone, so ignore.
+	if sub.Written(9, 1, WriteFlushed) {
+		t.Fatal("late result settled after detach")
+	}
+}
+
 func TestBatchAccountsForRepeatedMatch(t *testing.T) {
 	registry := New(3, 2, 1024)
 	filter, _ := Compile(Selector{Include: []string{"x.**"}})

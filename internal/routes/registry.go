@@ -80,14 +80,14 @@ func (r *Registry) Get(id uint64) (*Subscription, error) {
 	return sub, nil
 }
 
-func (r *Registry) Delete(id uint64, now time.Time) (View, error) {
+func (r *Registry) Delete(id uint64, now time.Time) (*Subscription, error) {
 	sub, err := r.Get(id)
 	if err != nil {
-		return View{}, err
+		return nil, err
 	}
 	sub.retire(now)
 	delete(r.items, id)
-	return sub.View(false), nil
+	return sub, nil
 }
 
 func (r *Registry) All() []*Subscription {

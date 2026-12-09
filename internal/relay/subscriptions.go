@@ -63,7 +63,10 @@ func (s *Server) List(retired bool) SubscriptionList {
 		result.Subscriptions = append(result.Subscriptions, view(sub, s.bells[sub.ID()], false))
 	}
 	if retired {
-		result.Retired = append([]Subscription(nil), s.retired...)
+		result.Retired = make([]Subscription, 0, len(s.retired))
+		for _, entry := range s.retired {
+			result.Retired = append(result.Retired, settlementView(entry))
+		}
 	}
 	return result
 }
@@ -129,22 +132,35 @@ func (s *Server) Delete(id uint64) (Subscription, error) {
 }
 
 func (s *Server) retire(id uint64, now time.Time) (Subscription, error) {
-	entry, err := s.routes.Delete(id, now)
+	sub, err := s.routes.Delete(id, now)
 	if err != nil {
 		return Subscription{}, err
 	}
 	bell := s.bells[id]
 	delete(s.bells, id)
-	result := Subscription{View: entry, Wake: bell.Stats()}
 	s.counts.Retired++
-	s.counts.Discarded += entry.Counters.Discarded
-	if len(s.retired) == retireHistory {
-		copy(s.retired, s.retired[1:])
-		s.retired[len(s.retired)-1] = result
-	} else {
-		s.retired = append(s.retired, result)
+	// Retirement clears the queued backlog. That count is new here even though
+	// the subscription's cumulative Discarded also holds copies that raced
+	// retirement and were already folded into the aggregate at admission.
+	s.counts.Discarded += uint64(sub.RetiredBacklog())
+	s.retired = appendRetired(s.retired, retiredEntry{sub: sub, wake: bell.Stats()})
+	return view(sub, bell, false), nil
+}
+
+func appendRetired(history []retiredEntry, entry retiredEntry) []retiredEntry {
+	if len(history) == retireHistory {
+		copy(history, history[1:])
+		history[len(history)-1] = entry
+		return history
 	}
-	return result, nil
+	return append(history, entry)
+}
+
+// settlementView renders a retired subscription from the live record so write
+// results reported after retirement are reflected. Its counters also expose
+// whether any attempted frame still lacks a confirmed outcome.
+func settlementView(entry retiredEntry) Subscription {
+	return Subscription{View: entry.sub.View(false), Wake: entry.wake}
 }
 
 func view(sub *routes.Subscription, bell *wake.Bell, spans bool) Subscription {

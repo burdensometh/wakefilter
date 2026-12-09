@@ -129,7 +129,11 @@ def smoke(ready):
             rest = call(control, f"/v1/journal/export?cursor={cursor}")
             assert rest["complete"] and rest["receipts"] == receipts["receipts"], rest
             call(data, path, "DELETE")
-            assert frame(response) == {"type": "end", "reason": "retired"}
+            end = frame(response)
+            assert end["type"] == "end" and end["reason"] == "retired", end
+            assert end["reader"] == opened["reader"] and end["settled"], end
+            retired = call(control, "/v1/subscriptions?retired=true")["retired"][0]
+            assert retired["counters"]["inflight"] == 0 and retired["settled"], retired
     finally:
         connection.close()
     print(json.dumps({

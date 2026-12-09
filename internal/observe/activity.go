@@ -10,7 +10,10 @@ type Activity struct {
 	Accepted       uint64    `json:"accepted"`
 	Queued         uint64    `json:"queued"`
 	Flushed        uint64    `json:"flushed"`
+	Unconfirmed    uint64    `json:"unconfirmed"`
 	WriteFailed    uint64    `json:"write_failed"`
+	Discarded      uint64    `json:"discarded"`
+	Inflight       uint64    `json:"inflight"`
 	StreamsOpened  uint64    `json:"streams_opened"`
 	StreamsClosed  uint64    `json:"streams_closed"`
 	DataReadBytes  uint64    `json:"data_read_bytes"`
@@ -35,7 +38,10 @@ type ActivityWindow struct {
 	Accepted       CountRange `json:"accepted"`
 	Queued         CountRange `json:"queued"`
 	Flushed        CountRange `json:"flushed"`
+	Unconfirmed    CountRange `json:"unconfirmed"`
 	WriteFailed    CountRange `json:"write_failed"`
+	Discarded      CountRange `json:"discarded"`
+	Inflight       CountRange `json:"inflight"`
 	StreamsOpened  CountRange `json:"streams_opened"`
 	StreamsClosed  CountRange `json:"streams_closed"`
 	DataReadBytes  CountRange `json:"data_read_bytes"`
@@ -63,20 +69,34 @@ func compareActivity(from, to *Bracket) *ActivityWindow {
 		lateInner  uint64
 		late       uint64
 		rangeOut   *CountRange
+		monotonic  bool
 	}{
-		{early.Accepted, earlyInner.Accepted, lateInner.Accepted, late.Accepted, &result.Accepted},
-		{early.Queued, earlyInner.Queued, lateInner.Queued, late.Queued, &result.Queued},
-		{early.Flushed, earlyInner.Flushed, lateInner.Flushed, late.Flushed, &result.Flushed},
-		{early.WriteFailed, earlyInner.WriteFailed, lateInner.WriteFailed, late.WriteFailed, &result.WriteFailed},
-		{early.StreamsOpened, earlyInner.StreamsOpened, lateInner.StreamsOpened, late.StreamsOpened, &result.StreamsOpened},
-		{early.StreamsClosed, earlyInner.StreamsClosed, lateInner.StreamsClosed, late.StreamsClosed, &result.StreamsClosed},
-		{early.DataReadBytes, earlyInner.DataReadBytes, lateInner.DataReadBytes, late.DataReadBytes, &result.DataReadBytes},
-		{early.DataWriteBytes, earlyInner.DataWriteBytes, lateInner.DataWriteBytes, late.DataWriteBytes, &result.DataWriteBytes},
+		{early.Accepted, earlyInner.Accepted, lateInner.Accepted, late.Accepted, &result.Accepted, true},
+		{early.Queued, earlyInner.Queued, lateInner.Queued, late.Queued, &result.Queued, true},
+		{early.Flushed, earlyInner.Flushed, lateInner.Flushed, late.Flushed, &result.Flushed, true},
+		{early.Unconfirmed, earlyInner.Unconfirmed, lateInner.Unconfirmed, late.Unconfirmed, &result.Unconfirmed, true},
+		{early.WriteFailed, earlyInner.WriteFailed, lateInner.WriteFailed, late.WriteFailed, &result.WriteFailed, true},
+		{early.Discarded, earlyInner.Discarded, lateInner.Discarded, late.Discarded, &result.Discarded, true},
+		{early.Inflight, earlyInner.Inflight, lateInner.Inflight, late.Inflight, &result.Inflight, false},
+		{early.StreamsOpened, earlyInner.StreamsOpened, lateInner.StreamsOpened, late.StreamsOpened, &result.StreamsOpened, true},
+		{early.StreamsClosed, earlyInner.StreamsClosed, lateInner.StreamsClosed, late.StreamsClosed, &result.StreamsClosed, true},
+		{early.DataReadBytes, earlyInner.DataReadBytes, lateInner.DataReadBytes, late.DataReadBytes, &result.DataReadBytes, true},
+		{early.DataWriteBytes, earlyInner.DataWriteBytes, lateInner.DataWriteBytes, late.DataWriteBytes, &result.DataWriteBytes, true},
 	} {
-		if item.early > item.earlyInner || item.earlyInner > item.lateInner || item.lateInner > item.late {
-			return nil
+		if item.monotonic {
+			// Bracket and endpoint totals only move forward; a decrease means
+			// the readings overlap another capture and cannot be subtracted.
+			if item.early > item.earlyInner || item.earlyInner > item.lateInner || item.lateInner > item.late {
+				return nil
+			}
+			*item.rangeOut = CountRange{Min: item.lateInner - item.earlyInner, Max: item.late - item.early}
+			continue
 		}
-		*item.rangeOut = CountRange{Min: item.lateInner - item.earlyInner, Max: item.late - item.early}
+		// A gauge such as inflight rises and falls. Report the span between
+		// the two bracketed readings instead of a delta.
+		low := min(item.early, item.earlyInner, item.lateInner, item.late)
+		high := max(item.early, item.earlyInner, item.lateInner, item.late)
+		*item.rangeOut = CountRange{Min: low, Max: high}
 	}
 	return result
 }

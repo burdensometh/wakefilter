@@ -86,7 +86,11 @@ func summarize(points []Sample) (Series, error) {
 		switch {
 		case window.Activity == nil:
 			result.UnknownActivityWindows++
-		case window.Activity.Accepted.Max == 0 && window.Activity.Flushed.Max == 0:
+		case window.Activity.Accepted.Max == 0 &&
+			window.Activity.Flushed.Max == 0 &&
+			window.Activity.WriteFailed.Max == 0 &&
+			window.Activity.Unconfirmed.Max == 0 &&
+			window.Activity.Discarded.Max == 0:
 			result.IdleWindows++
 		}
 	}

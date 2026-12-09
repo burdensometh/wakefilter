@@ -70,6 +70,17 @@ func (s *Server) Attach(id uint64) (*Stream, error) {
 
 func (r *Stream) Info() StreamInfo { return r.opened }
 
+// Settlement reports whether every copy this subscription accepted has a
+// recorded write outcome, and how many attempts are still unconfirmed. The
+// final frame uses it so a client can tell a completed settlement from one
+// still in progress.
+func (r *Stream) Settlement() (settled bool, inflight uint64) {
+	r.server.mu.Lock()
+	defer r.server.mu.Unlock()
+	view := r.sub.View(false)
+	return view.Counters.Inflight == 0, view.Counters.Inflight
+}
+
 func (r *Stream) Next(ctx context.Context) (routes.Frame, error) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -77,6 +88,12 @@ func (r *Stream) Next(ctx context.Context) (routes.Frame, error) {
 		}
 		r.server.mu.Lock()
 		frame, ready, err := r.sub.Take(r.reader)
+		if ready {
+			// One frame at a time is outstanding per stream, and the global
+			// inflight total moves with the subscription-local total so
+			// operators can tell whether any write is still unconfirmed.
+			r.server.counts.Inflight++
+		}
 		paused := r.sub.State() == routes.Paused
 		wait := r.server.policy.Current().Wait
 		if ready {
@@ -99,13 +116,21 @@ func (r *Stream) Next(ctx context.Context) (routes.Frame, error) {
 	}
 }
 
-func (r *Stream) Result(sequence uint64, flushed bool) {
+func (r *Stream) Result(sequence uint64, outcome routes.Outcome) {
 	r.server.mu.Lock()
 	defer r.server.mu.Unlock()
-	r.sub.Written(r.reader, sequence, flushed)
-	if flushed {
+	if !r.sub.Written(r.reader, sequence, outcome) {
+		// The frame was already settled, e.g. by Detach when the handler
+		// exited. Do not book the copy a second time.
+		return
+	}
+	r.server.counts.Inflight--
+	switch outcome {
+	case routes.WriteFlushed:
 		r.server.counts.Flushed++
-	} else {
+	case routes.WriteUnconfirmed:
+		r.server.counts.Unconfirmed++
+	case routes.WriteRefused:
 		r.server.counts.WriteFailed++
 	}
 }
@@ -114,7 +139,10 @@ func (r *Stream) Close() {
 	r.once.Do(func() {
 		r.server.mu.Lock()
 		defer r.server.mu.Unlock()
-		r.sub.Detach(r.reader)
+		if r.sub.Detach(r.reader) != 0 {
+			r.server.counts.Inflight--
+			r.server.counts.Unconfirmed++
+		}
 		r.server.streams--
 		r.server.counts.StreamsClosed++
 	})

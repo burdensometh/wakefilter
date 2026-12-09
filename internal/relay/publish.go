@@ -75,7 +75,12 @@ func (s *Server) Publish(input routes.Input) (journal.Receipt, error) {
 func (s *Server) dispatch(draft routes.Draft, match routes.Match, receipt journal.Receipt, mode policy.Mode) {
 	event := draft.Stamp(receipt.Sequence, receipt.AcceptedAt)
 	for _, target := range match.Targets {
-		target.Enqueue(event, draft.Cost)
+		if !target.Enqueue(event, draft.Cost) {
+			// The copy was accepted for a subscription with no live queue, so
+			// integrity accounting books it as discarded at admission.
+			s.counts.Discarded++
+			continue
+		}
 		if target.State() == routes.Active && mode == policy.Adaptive {
 			s.bells[target.ID()].Signal()
 		}

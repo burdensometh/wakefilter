@@ -30,7 +30,15 @@ type Server struct {
 	lastReader uint64
 	stopping   bool
 	counts     Counters
-	retired    []Subscription
+	retired    []retiredEntry
+}
+
+// retiredEntry keeps the live subscription after its registry removal so that
+// a write result arriving after the retirement snapshot still updates the
+// record an operator reads back.
+type retiredEntry struct {
+	sub  *routes.Subscription
+	wake wake.Stats
 }
 
 type Counters struct {
@@ -44,7 +52,9 @@ type Counters struct {
 	StreamsClosed   uint64 `json:"streams_closed"`
 	Retired         uint64 `json:"retired"`
 	Discarded       uint64 `json:"discarded"`
+	Inflight        uint64 `json:"inflight"`
 	Flushed         uint64 `json:"flushed"`
+	Unconfirmed     uint64 `json:"unconfirmed"`
 	WriteFailed     uint64 `json:"write_failed"`
 }
 
@@ -59,6 +69,11 @@ type Status struct {
 	QueueEvents   int             `json:"queue_events"`
 	QueueBytes    int             `json:"queue_bytes"`
 	Counters      Counters        `json:"counters"`
+	// Reconciled is true when every admitted copy is still summed by exactly
+	// one destination: queued bytes on live subscriptions plus the four
+	// terminal write outcomes plus unconfirmed attempts. A false value means
+	// a bookkeeping gap an operator should investigate.
+	Reconciled bool `json:"reconciled"`
 }
 
 func New(settings policy.Settings, receipts *journal.Store) *Server {
@@ -95,10 +110,19 @@ func (s *Server) Status() Status {
 		result.QueueEvents += view.Queue.Events
 		result.QueueBytes += view.Queue.Bytes
 	}
+	// Every admitted copy is accounted once: still queued, or in exactly one
+	// terminal bucket. The workload counters are aggregate, so a retired
+	// subscription's cleared backlog has already been folded into Discarded.
+	accounted := result.Counters.Flushed + result.Counters.WriteFailed +
+		result.Counters.Unconfirmed + result.Counters.Discarded +
+		result.Counters.Inflight + uint64(result.QueueEvents)
+	result.Reconciled = accounted == result.Counters.QueuedCopies
 	return result
 }
 
 // Stop closes subscription lifetimes so already blocked HTTP readers can exit.
+// Attempted frames are left inflight: their handlers report the write outcome
+// and settle the counters before the process exits.
 func (s *Server) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
