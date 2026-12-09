@@ -3,6 +3,7 @@ package relay
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,7 +53,7 @@ func (s *Server) Publish(input routes.Input) (journal.Receipt, error) {
 	}
 	now := time.Now().UTC()
 	revision := s.policy.Current()
-	receipt, err := s.journal.Append(func(sequence uint64) journal.Receipt {
+	build := func(sequence uint64) journal.Receipt {
 		return journal.Receipt{
 			Sequence:       sequence,
 			Topic:          draft.Topic.String(),
@@ -63,7 +64,11 @@ func (s *Server) Publish(input routes.Input) (journal.Receipt, error) {
 			PolicyRevision: revision.Number,
 			AcceptedAt:     now,
 		}
-	})
+	}
+	receipt, err := s.journal.Append(build)
+	if errors.Is(err, journal.ErrFull) && s.autoClean() {
+		receipt, err = s.journal.Append(build)
+	}
 	if err != nil {
 		s.counts.LedgerRefused++
 		return journal.Receipt{}, err

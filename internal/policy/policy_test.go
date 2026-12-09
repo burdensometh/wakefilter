@@ -12,12 +12,21 @@ func TestDecodePolicy(t *testing.T) {
 	if err != nil || config.Wait.Mode != Interval || config.Limits.QueueEvents != Defaults().Limits.QueueEvents {
 		t.Fatalf("partial config: %+v, %v", config, err)
 	}
+	retained, err := Decode(strings.NewReader(`{"journal":{"retention":{"max_age_ms":3600000,"min_keep":100}}}`))
+	if err != nil || retained.Journal.Retention.MaxAgeMS != 3600000 || retained.Journal.Retention.MinKeep != 100 {
+		t.Fatalf("retention config: %+v, %v", retained.Journal.Retention, err)
+	}
 	for _, input := range []string{
 		`{"schema":2}`,
 		`{"wait":{"interval_ms":10}}`,
 		`{"wait":{"mode":"adaptive","Mode":"interval"}}`,
 		`{"limits":{"subscriptions":1}}`,
 		`{"observe":{"unknown":3}}`,
+		`{"journal":{"retention":{"max_age_ms":10}}}`,
+		`{"journal":{"retention":{"max_age_ms":-5}}}`,
+		`{"journal":{"retention":{"min_keep":-1}}}`,
+		`{"journal":{"retention":{"min_keep":32768}}}`,
+		`{"journal":{"retention":{"age_ms":1000}}}`,
 		`{} {}`,
 	} {
 		if _, err := Decode(strings.NewReader(input)); err == nil {

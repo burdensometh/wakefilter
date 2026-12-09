@@ -3,6 +3,7 @@ package relay
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -126,7 +127,7 @@ func (s *Server) PublishBatch(input BatchRequest) (BatchReceipt, error) {
 	}
 	revision := s.policy.Current()
 	now := time.Now().UTC()
-	receipts, err := s.journal.AppendBatch(len(drafts), func(index int, sequence uint64) journal.Receipt {
+	build := func(index int, sequence uint64) journal.Receipt {
 		draft := drafts[index]
 		return journal.Receipt{
 			Sequence:       sequence,
@@ -138,7 +139,11 @@ func (s *Server) PublishBatch(input BatchRequest) (BatchReceipt, error) {
 			PolicyRevision: revision.Number,
 			AcceptedAt:     now,
 		}
-	})
+	}
+	receipts, err := s.journal.AppendBatch(len(drafts), build)
+	if errors.Is(err, journal.ErrFull) && s.autoClean() {
+		receipts, err = s.journal.AppendBatch(len(drafts), build)
+	}
 	if err != nil {
 		s.counts.LedgerRefused++
 		return BatchReceipt{}, err

@@ -66,7 +66,7 @@ func (a *API) error(writer http.ResponseWriter, err error) {
 		a.problem(writer, http.StatusGone, "expired", err.Error(), nil)
 	case errors.Is(err, observe.ErrIncomparable), errors.Is(err, observe.ErrSeriesSize):
 		a.problem(writer, http.StatusUnprocessableEntity, "incomparable", err.Error(), nil)
-	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict):
+	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict), errors.Is(err, relay.ErrRetentionConflict):
 		a.problem(writer, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, relay.ErrClosing), errors.Is(err, relay.ErrStreams), errors.Is(err, routes.ErrLimit):
 		a.problem(writer, http.StatusServiceUnavailable, "unavailable", err.Error(), nil)

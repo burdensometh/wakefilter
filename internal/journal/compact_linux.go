@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type CompactResult struct {
@@ -15,6 +16,23 @@ type CompactResult struct {
 	Installed       bool   `json:"installed"`
 	DirectorySynced bool   `json:"directory_synced"`
 }
+
+// CleanEvent describes one installed removal of a receipt prefix. The
+// removed range is everything up to and including RemovedThrough.
+type CleanEvent struct {
+	CleanedAt      time.Time `json:"cleaned_at"`
+	Origin         string    `json:"origin"`
+	RemovedThrough uint64    `json:"removed_through"`
+	Removed        uint64    `json:"removed"`
+	BeforeBytes    int64     `json:"before_bytes"`
+	AfterBytes     int64     `json:"after_bytes"`
+}
+
+const (
+	cleanHistoryLimit = 32
+	CleanOriginAuto   = "auto"
+	CleanOriginManual = "manual"
+)
 
 // Compact retains a contiguous tail and the last used sequence. The live data
 // descriptor changes only after the replacement has been written and renamed.
@@ -64,12 +82,19 @@ func (s *Store) Compact(keep int) (CompactResult, error) {
 		return result, err
 	}
 	installed = true
+	return result, s.adopt(file, size, previous, tail, CleanOriginManual, &result)
+}
+
+// adopt swaps a renamed replacement into the live position. The caller holds
+// the lock and has already synced the replacement content.
+func (s *Store) adopt(file *os.File, size int64, previous uint64, kept []Receipt, origin string, result *CompactResult) error {
 	old := s.file
+	removed := previous - s.previous
 	s.file = file
 	s.size = size
 	s.previous = previous
 	s.recent = newIndex(s.options.Recent)
-	for _, record := range tail {
+	for _, record := range kept {
 		s.recent.add(record)
 	}
 	result.After = size
@@ -82,7 +107,25 @@ func (s *Store) Compact(keep int) (CompactResult, error) {
 	} else {
 		result.DirectorySynced = true
 	}
-	return result, errors.Join(s.failure, old.Close())
+	s.recordClean(origin, result.Before, previous, removed)
+	return errors.Join(s.failure, old.Close())
+}
+
+func (s *Store) recordClean(origin string, before int64, through uint64, removed uint64) {
+	if removed == 0 {
+		return
+	}
+	s.cleans = append(s.cleans, CleanEvent{
+		CleanedAt:      time.Now().UTC(),
+		Origin:         origin,
+		RemovedThrough: through,
+		Removed:        removed,
+		BeforeBytes:    before,
+		AfterBytes:     s.size,
+	})
+	if len(s.cleans) > cleanHistoryLimit {
+		s.cleans = append([]CleanEvent(nil), s.cleans[len(s.cleans)-cleanHistoryLimit:]...)
+	}
 }
 
 func writeReplacement(file *os.File, previous uint64, tail []Receipt) (int64, error) {

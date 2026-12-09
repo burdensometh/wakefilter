@@ -60,6 +60,9 @@ An event receives its sequence after all current matches have capacity and the r
 | `GET /v1/receipts?after=0&limit=100` | Recent receipts in sequence order. After an expired nonzero cursor, the response is 410 with current bounds in response headers. |
 | `GET /v1/receipts/{sequence}` | Fetch a recent receipt. The digest is SHA-256 over the compact JSON payload. |
 | `GET /v1/journal` | Local file status, used bytes, watermark and boot recovery details. |
+| `GET /v1/journal/retention` | Current automatic retention rule and its revision. |
+| `PUT /v1/journal/retention` | Set `{expected_revision,max_age_ms,min_keep?,reason?}`. A stale revision yields 409. Unchanged values preserve the revision. A `max_age_ms` of zero disables automatic cleaning. |
+| `GET /v1/journal/cleans` | Latest 32 installed cleanups with origin (`auto` or `manual`), removed sequence range and byte counts. |
 | `GET /v1/journal/check?bytes=...` | Read a bounded on-disk prefix and check frame integrity and sequence continuity without taking a long admission lock. |
 | `GET /v1/journal/export?cursor=...&limit=...&bytes=...` | Read a fixed on-disk receipt range, including entries outside the recent index. Follow `next` until complete. Compaction can expire the cursor. A process restart invalidates in-flight cursors. |
 | `POST /v1/journal/compact` | Set `{keep}` to retain up to that many recent records. The sequence watermark survives a compacted empty file. |
@@ -76,6 +79,8 @@ Adaptive waiting suits sparse, latency-sensitive feeds. Interval mode checks an 
 CPU percentages use one logical CPU as 100%. Process totals come from Linux stat. Task switches and scheduler counters cover common task identities at both endpoints and can be a lower bound when the task set changes. Activity count ranges bracket the process reads and expose concurrent deliveries near the endpoints. An operator can compare these counters with the sequence and connection identifiers independently received by a client.
 
 The receipt file uses a versioned header, length-delimited checksummed frames and contiguous sequences. Synchronous journal writes are enabled by default. Reopen truncates a partial final frame and reports the byte count. Invalid checksums and noncontiguous complete frames cause startup to fail. Compaction writes a separate file and replaces the current path only after the new content is synchronized.
+
+Automatic retention frees receipt file space without operator intervention. When an append would exceed the file limit, receipts accepted more than `max_age_ms` ago are dropped as one prefix and the append is retried once. Receipts inside the retention window — including ones already outside the recent index — are never dropped, and `min_keep` always retains that many of the newest receipts as a floor. The rule is process-local like the wait policy: set it online with `PUT /v1/journal/retention` or at startup under `journal.retention` in the configuration file. Every installed cleanup appears in `GET /v1/journal/cleans` for the process lifetime, and `file_previous` in the journal status names the cumulative cleaned-through sequence across restarts. Cleaning never moves the high watermark: the next accepted event continues the sequence without gaps, attached streams stay connected, and a batch is still accepted or refused as a whole. When nothing old enough can be freed, the publication is refused with 507 as before.
 
 ## Development
 

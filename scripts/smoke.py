@@ -128,6 +128,20 @@ def smoke(ready):
             cursor = urllib.parse.quote(export["next"], safe="")
             rest = call(control, f"/v1/journal/export?cursor={cursor}")
             assert rest["complete"] and rest["receipts"] == receipts["receipts"], rest
+
+            rule = call(control, "/v1/journal/retention")
+            assert rule["revision"] == 1 and rule["retention"]["max_age_ms"] == 0, rule
+            updated = call(control, "/v1/journal/retention", "PUT", {
+                "expected_revision": rule["revision"], "max_age_ms": 3600000, "min_keep": 4,
+            })
+            assert updated["revision"] == 2 and updated["retention"]["min_keep"] == 4, updated
+            call(control, "/v1/journal/retention", "PUT",
+                 {"expected_revision": rule["revision"], "max_age_ms": 3600000}, 409)
+            compacted = call(control, "/v1/journal/compact", "POST", {"keep": 2})
+            assert compacted["installed"] and compacted["file_previous"] == first["sequence"], compacted
+            cleans = call(control, "/v1/journal/cleans")
+            assert [event["origin"] for event in cleans["cleans"]] == ["manual"], cleans
+            assert cleans["cleans"][-1]["removed_through"] == compacted["file_previous"], cleans
             call(data, path, "DELETE")
             assert frame(response) == {"type": "end", "reason": "retired"}
     finally:

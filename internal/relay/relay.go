@@ -25,6 +25,8 @@ type Server struct {
 	bells      map[uint64]*wake.Bell
 	policy     *policy.Store
 	limits     policy.Limits
+	retention  RetentionState
+	recentCap  int
 	started    time.Time
 	streams    int
 	lastReader uint64
@@ -70,7 +72,14 @@ func New(settings policy.Settings, receipts *journal.Store) *Server {
 		bells:   make(map[uint64]*wake.Bell),
 		policy:  policy.NewStore(settings.Wait, now),
 		limits:  limits,
-		started: now,
+		retention: RetentionState{
+			Revision:  1,
+			Retention: settings.Journal.Retention,
+			UpdatedAt: now,
+			Reason:    "startup",
+		},
+		recentCap: settings.Journal.Recent,
+		started:   now,
 	}
 }
 

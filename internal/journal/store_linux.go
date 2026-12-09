@@ -36,6 +36,7 @@ type Store struct {
 	last      uint64
 	size      int64
 	recent    index
+	cleans    []CleanEvent
 	closed    bool
 	failure   error
 	recovery  Recovery
@@ -263,6 +264,15 @@ func (s *Store) Status() Status {
 		Usable:       !s.closed && s.failure == nil,
 		Recovery:     s.recovery,
 	}
+}
+
+// Cleans reports the most recent compaction and retention trims, oldest first.
+func (s *Store) Cleans() []CleanEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make([]CleanEvent, len(s.cleans))
+	copy(result, s.cleans)
+	return result
 }
 
 func (s *Store) Close() error {

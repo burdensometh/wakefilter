@@ -44,9 +44,33 @@ func (l Limits) WriteTimeout() time.Duration {
 }
 
 type Journal struct {
-	Recent   int   `json:"recent"`
-	MaxBytes int64 `json:"max_bytes"`
-	Sync     bool  `json:"sync"`
+	Recent    int       `json:"recent"`
+	MaxBytes  int64     `json:"max_bytes"`
+	Sync      bool      `json:"sync"`
+	Retention Retention `json:"retention"`
+}
+
+// Retention frees receipt file space automatically once the file is full.
+// A zero MaxAgeMS disables automatic cleaning. Receipts younger than the
+// retention age are never removed, and MinKeep always retains that many of
+// the newest receipts regardless of age.
+type Retention struct {
+	MaxAgeMS int64 `json:"max_age_ms"`
+	MinKeep  int   `json:"min_keep"`
+}
+
+const (
+	MinRetentionAgeMS = 1000
+	MaxRetentionAgeMS = 7 * 24 * 60 * 60 * 1000
+)
+
+func (r Retention) Validate(recent int) error {
+	if r.MaxAgeMS != 0 {
+		if err := validateRange("retention.max_age_ms", r.MaxAgeMS, MinRetentionAgeMS, MaxRetentionAgeMS); err != nil {
+			return err
+		}
+	}
+	return validateRange("retention.min_keep", int64(r.MinKeep), 0, int64(recent))
 }
 
 type Observe struct {
@@ -67,7 +91,7 @@ func Defaults() Settings {
 			Streams:        96,
 			WriteTimeoutMS: 3000,
 		},
-		Journal: Journal{Recent: 4096, MaxBytes: 64 << 20, Sync: true},
+		Journal: Journal{Recent: 4096, MaxBytes: 64 << 20, Sync: true, Retention: Retention{MaxAgeMS: 0, MinKeep: 0}},
 		Observe: Observe{Samples: 64, TaskLimit: 256},
 	}
 }
@@ -137,6 +161,9 @@ func (s Settings) Validate() error {
 	}
 	if s.Observe.Samples*s.Observe.TaskLimit > 131072 {
 		return invalid("observe", "sample history would retain more than 131072 task rows")
+	}
+	if err := s.Journal.Retention.Validate(s.Journal.Recent); err != nil {
+		return err
 	}
 	return nil
 }

@@ -6,7 +6,9 @@ import (
 	"os"
 	"strconv"
 
+	"wakefilter/internal/journal"
 	"wakefilter/internal/policy"
+	"wakefilter/internal/relay"
 )
 
 func (a *API) controlHealth(writer http.ResponseWriter, _ *http.Request) {
@@ -167,4 +169,29 @@ func (a *API) compact(writer http.ResponseWriter, req *http.Request) {
 		return
 	}
 	a.json(writer, http.StatusOK, result)
+}
+
+func (a *API) retention(writer http.ResponseWriter, _ *http.Request) {
+	a.json(writer, http.StatusOK, a.relay.Retention())
+}
+
+func (a *API) changeRetention(writer http.ResponseWriter, req *http.Request) {
+	var change relay.RetentionChange
+	if err := decode(writer, req, 1024, &change); err != nil {
+		a.error(writer, err)
+		return
+	}
+	state, err := a.relay.UpdateRetention(change)
+	if err != nil {
+		writer.Header().Set("X-WakeFilter-Retention", strconv.FormatUint(state.Revision, 10))
+		a.error(writer, err)
+		return
+	}
+	a.json(writer, http.StatusOK, state)
+}
+
+func (a *API) cleans(writer http.ResponseWriter, _ *http.Request) {
+	a.json(writer, http.StatusOK, struct {
+		Cleans []journal.CleanEvent `json:"cleans"`
+	}{Cleans: a.relay.Journal().Cleans()})
 }
