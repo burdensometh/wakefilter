@@ -14,10 +14,7 @@ func (r *Registry) Plan(items []Draft, fanout int) []Match {
 	plan := make([]Match, 0, len(items))
 	for _, item := range items {
 		match := Match{}
-		for _, sub := range r.items {
-			if !sub.filter.Matches(item.Topic) {
-				continue
-			}
+		for _, sub := range r.candidates(item.Topic) {
 			match.Targets = append(match.Targets, sub)
 			taken := quotas[sub.id]
 			if reason := sub.queue.pressureAfter(taken.events, taken.bytes, item.Cost); reason != NoPressure {

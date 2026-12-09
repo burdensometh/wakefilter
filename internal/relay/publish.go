@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -74,6 +76,7 @@ func (s *Server) Publish(input routes.Input) (journal.Receipt, error) {
 
 func (s *Server) dispatch(draft routes.Draft, match routes.Match, receipt journal.Receipt, mode policy.Mode) {
 	event := draft.Stamp(receipt.Sequence, receipt.AcceptedAt)
+	event.CacheStreamJSON(marshalEvent(event))
 	for _, target := range match.Targets {
 		target.Enqueue(event, draft.Cost)
 		if target.State() == routes.Active && mode == policy.Adaptive {
@@ -85,6 +88,18 @@ func (s *Server) dispatch(draft routes.Draft, match routes.Match, receipt journa
 	if len(match.Targets) == 0 {
 		s.counts.NoMatch++
 	}
+}
+
+// marshalEvent encodes the event exactly as the stream's JSON encoder does
+// (HTML escaping off), once per admitted event rather than once per reader.
+func marshalEvent(event routes.Event) json.RawMessage {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(event); err != nil {
+		return nil
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
 type Preview struct {

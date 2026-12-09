@@ -37,6 +37,7 @@ type Subscription struct {
 	stats      Counters
 	created    time.Time
 	modified   time.Time
+	marked     uint64
 }
 
 type Counters struct {

@@ -136,6 +136,17 @@ func (f Filter) Matches(topic Topic) bool {
 	return false
 }
 
+// excluded reports whether any exclude rule covers the topic. The match index
+// applies it only to subscriptions an include expression already selected.
+func (f Filter) excluded(parts []string) bool {
+	for _, rule := range f.exclude {
+		if rule.matches(parts) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f Filter) View() Selector {
 	return Selector{
 		Include: append([]string(nil), f.spec.Include...),

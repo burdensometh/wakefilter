@@ -33,7 +33,16 @@ type Event struct {
 	Key        string          `json:"key,omitempty"`
 	Payload    json.RawMessage `json:"payload"`
 	AcceptedAt time.Time       `json:"accepted_at"`
+	stream     json.RawMessage
 }
+
+// CacheStreamJSON stores the event's canonical stream encoding, computed once
+// at dispatch so every reader reuses it instead of re-encoding per frame.
+func (e *Event) CacheStreamJSON(raw json.RawMessage) { e.stream = raw }
+
+// StreamJSON returns the cached stream encoding, or nil when the event was
+// not admitted through dispatch (for example in tests).
+func (e Event) StreamJSON() json.RawMessage { return e.stream }
 
 type Frame struct {
 	Generation uint64 `json:"generation"`

@@ -16,6 +16,7 @@ type Stream struct {
 	bell   *wake.Bell
 	reader uint64
 	opened StreamInfo
+	batch  []routes.Frame
 	once   sync.Once
 }
 
@@ -97,6 +98,34 @@ func (r *Stream) Next(ctx context.Context) (routes.Frame, error) {
 			return routes.Frame{}, routes.ErrRetired
 		}
 	}
+}
+
+// maxBatchFrames bounds how many ready frames one NextBatch call coalesces.
+const maxBatchFrames = 32
+
+// NextBatch waits for one frame like Next, then drains already queued frames
+// in the same lock hold so the writer can flush them with one socket write.
+// The returned slice is reused on the next call and must not be retained.
+func (r *Stream) NextBatch(ctx context.Context) ([]routes.Frame, error) {
+	first, err := r.Next(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.batch = append(r.batch[:0], first)
+	r.server.mu.Lock()
+	for len(r.batch) < maxBatchFrames {
+		frame, ready, err := r.sub.Take(r.reader)
+		if err != nil {
+			break
+		}
+		if !ready {
+			break
+		}
+		r.bell.Progress()
+		r.batch = append(r.batch, frame)
+	}
+	r.server.mu.Unlock()
+	return r.batch, nil
 }
 
 func (r *Stream) Result(sequence uint64, flushed bool) {

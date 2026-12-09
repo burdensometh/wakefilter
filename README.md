@@ -45,7 +45,7 @@ curl -fsS http://127.0.0.1:7421/v1/receipts/1
 
 Topics are dot-separated nonempty lower-case components with digits, underscores and hyphens allowed. `*` matches one component and terminal `**` matches zero or more. An exclude rule wins over includes. A match is counted once per subscription even if several expressions cover it.
 
-An event receives its sequence after all current matches have capacity and the receipt has been added to the journal. One full target rejects the publication in its entirety. Rejection consumes no sequence. Accepted events with zero target subscriptions still have a receipt. A queued entry retains the generation it matched. A selector change does not rematch old entries. Payloads are best-effort, in-memory deliveries and only receipt metadata persists. When a connection breaks during an event write, the attempted frame has an uncertain client outcome and is not put back automatically. Read identity and connection identity are in the opening frame; an event frame contains its admission sequence and match generation.
+An event receives its sequence after all current matches have capacity and the receipt has been added to the journal. One full target rejects the publication in its entirety. Rejection consumes no sequence. Accepted events with zero target subscriptions still have a receipt. A queued entry retains the generation it matched. A selector change does not rematch old entries. Payloads are best-effort, in-memory deliveries and only receipt metadata persists. When a connection breaks during an event write, the attempted frames have uncertain client outcomes and are not put back automatically. Read identity and connection identity are in the opening frame; an event frame contains its admission sequence and match generation.
 
 ## Operator listener
 
@@ -85,4 +85,4 @@ go build -trimpath -o /tmp/wakefilter ./cmd/wakefilter
 python3 -B scripts/smoke.py --binary /tmp/wakefilter
 ```
 
-The build and runtime use only the Go standard library. The public smoke test runs one temporary service, uses real loopback streams, and cleans up the child and its temporary state directory.
+The build and runtime use only the Go standard library. The public smoke test runs one temporary service, uses real loopback streams, and cleans up the child and its temporary state directory. `scripts/bench_compare.py --baseline <old> --new <new>` publishes an identical subscription set and event stream against two binaries, compares process CPU ticks from `/v1/observe/window` during steady delivery, and re-checks matching semantics on both.

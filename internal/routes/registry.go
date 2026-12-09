@@ -13,6 +13,7 @@ type Registry struct {
 	limit      int
 	eventLimit int
 	byteLimit  int
+	index      matchIndex
 }
 
 type Reject struct {
@@ -69,6 +70,7 @@ func (r *Registry) Add(name string, filter Filter, now time.Time) (*Subscription
 		modified:   now,
 	}
 	r.items[sub.id] = sub
+	r.index.dirty = true
 	return sub, nil
 }
 
@@ -87,7 +89,22 @@ func (r *Registry) Delete(id uint64, now time.Time) (View, error) {
 	}
 	sub.retire(now)
 	delete(r.items, id)
+	r.index.dirty = true
 	return sub.View(false), nil
+}
+
+// Replace swaps a subscription selector and invalidates the match index so the
+// next admission, preview, or plan reflects the new generation.
+func (r *Registry) Replace(id, expected uint64, next Filter, now time.Time) (*Subscription, error) {
+	sub, err := r.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := sub.Replace(expected, next, now); err != nil {
+		return nil, err
+	}
+	r.index.dirty = true
+	return sub, nil
 }
 
 func (r *Registry) All() []*Subscription {
@@ -101,10 +118,7 @@ func (r *Registry) All() []*Subscription {
 
 func (r *Registry) Match(topic Topic, eventCost int) Match {
 	result := Match{}
-	for _, sub := range r.items {
-		if !sub.filter.Matches(topic) {
-			continue
-		}
+	for _, sub := range r.candidates(topic) {
 		result.Targets = append(result.Targets, sub)
 		if pressure := sub.queue.pressure(eventCost); pressure != NoPressure {
 			result.Rejects = append(result.Rejects, Reject{ID: sub.id, Reason: pressure})
@@ -117,16 +131,18 @@ func (r *Registry) Match(topic Topic, eventCost int) Match {
 }
 
 func (r *Registry) Preview(topic Topic) []MatchView {
-	result := make([]MatchView, 0)
-	for _, sub := range r.All() {
-		if sub.filter.Matches(topic) {
-			result = append(result, MatchView{
-				Subscription: sub.id,
-				Generation:   sub.generation,
-				State:        sub.state,
-				Queue:        sub.queue.view(),
-			})
-		}
+	matched := r.candidates(topic)
+	result := make([]MatchView, 0, len(matched))
+	for _, sub := range matched {
+		result = append(result, MatchView{
+			Subscription: sub.id,
+			Generation:   sub.generation,
+			State:        sub.state,
+			Queue:        sub.queue.view(),
+		})
 	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].Subscription < result[j].Subscription
+	})
 	return result
 }

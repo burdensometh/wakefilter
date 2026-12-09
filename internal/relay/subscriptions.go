@@ -85,11 +85,8 @@ func (s *Server) Replace(id uint64, request Replace) (Subscription, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sub, err := s.routes.Get(id)
+	sub, err := s.routes.Replace(id, request.Expected, filter, time.Now().UTC())
 	if err != nil {
-		return Subscription{}, err
-	}
-	if err := sub.Replace(request.Expected, filter, time.Now().UTC()); err != nil {
 		return Subscription{}, err
 	}
 	bell := s.bells[id]
