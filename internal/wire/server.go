@@ -48,6 +48,7 @@ func (a *API) Data() http.Handler {
 	data("POST /v1/events", a.publish)
 	data("POST /v1/batches", a.publishBatch)
 	data("POST /v1/batches/preview", a.previewBatch)
+	data("POST /v1/batches/commit", a.commitBatch)
 	data("POST /v1/subscriptions", a.create)
 	data("GET /v1/subscriptions/{id}", a.subscription)
 	data("PUT /v1/subscriptions/{id}/state", a.state)

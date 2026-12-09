@@ -31,6 +31,8 @@ type Server struct {
 	stopping   bool
 	counts     Counters
 	retired    []Subscription
+	previews   map[string]*previewTicket
+	previewTTL time.Duration
 }
 
 type Counters struct {
@@ -46,6 +48,10 @@ type Counters struct {
 	Discarded       uint64 `json:"discarded"`
 	Flushed         uint64 `json:"flushed"`
 	WriteFailed     uint64 `json:"write_failed"`
+	PreviewIssued   uint64 `json:"preview_issued"`
+	PreviewCommits  uint64 `json:"preview_commits"`
+	PreviewStale    uint64 `json:"preview_stale"`
+	PreviewExpired  uint64 `json:"preview_expired"`
 }
 
 type Status struct {
@@ -65,12 +71,14 @@ func New(settings policy.Settings, receipts *journal.Store) *Server {
 	now := time.Now().UTC()
 	limits := settings.Limits
 	return &Server{
-		journal: receipts,
-		routes:  routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
-		bells:   make(map[uint64]*wake.Bell),
-		policy:  policy.NewStore(settings.Wait, now),
-		limits:  limits,
-		started: now,
+		journal:    receipts,
+		routes:     routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
+		bells:      make(map[uint64]*wake.Bell),
+		policy:     policy.NewStore(settings.Wait, now),
+		limits:     limits,
+		started:    now,
+		previews:   make(map[string]*previewTicket),
+		previewTTL: previewTTLDefault,
 	}
 }
 

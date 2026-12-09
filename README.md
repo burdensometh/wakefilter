@@ -33,8 +33,9 @@ curl -fsS http://127.0.0.1:7421/v1/receipts/1
 | Endpoint | Contract |
 | --- | --- |
 | `POST /v1/events` | Accept one `{topic,key?,payload}`. The response is its journal receipt. |
-| `POST /v1/batches` | Accept `{events:[...]}` with up to 32 items. All items share one admission decision and receive a contiguous sequence range in array order. |
-| `POST /v1/batches/preview` | Read per-item matched counts and the first capacity failure. A later commit evaluates live capacity again. |
+| `POST /v1/batches` | Accept `{events:[...]}` with up to 32 items. All items share one admission decision and receive a contiguous sequence range in array order. Add `preview_id` to commit a selected preview (see below). |
+| `POST /v1/batches/preview` | Read per-item matched counts, the resolved target ids and selector generations, and the first capacity failure. A bindable preview returns a single-use `preview_id` (also echoed as `ticket_id`/`token`), an `expires_at`, and per-item `bindings:[{subscription,generation}]`. |
+| `POST /v1/batches/commit` | Commit `{preview_id, events?}`. With no `events` the exact previewed content is committed; with `events` the content fingerprint must match. The ticket may also be passed as `token`, `preview_token`, `plan_id`, `id`, or a `preview` string/object, and via `X-WakeFilter-Preview-Id`. |
 | `POST /v1/subscriptions` | Create `{name?,selector:{include:[...],exclude?:[...]}}`. |
 | `GET /v1/subscriptions/{id}` | Read selector generation, queue sequence range, per-generation spans, write counters, and wait state. |
 | `PUT /v1/subscriptions/{id}/selector` | Set `{expected_generation?,selector}`. The new generation applies to subsequent admissions. |
@@ -46,6 +47,8 @@ curl -fsS http://127.0.0.1:7421/v1/receipts/1
 Topics are dot-separated nonempty lower-case components with digits, underscores and hyphens allowed. `*` matches one component and terminal `**` matches zero or more. An exclude rule wins over includes. A match is counted once per subscription even if several expressions cover it.
 
 An event receives its sequence after all current matches have capacity and the receipt has been added to the journal. One full target rejects the publication in its entirety. Rejection consumes no sequence. Accepted events with zero target subscriptions still have a receipt. A queued entry retains the generation it matched. A selector change does not rematch old entries. Payloads are best-effort, in-memory deliveries and only receipt metadata persists. When a connection breaks during an event write, the attempted frame has an uncertain client outcome and is not put back automatically. Read identity and connection identity are in the opening frame; an event frame contains its admission sequence and match generation.
+
+A bindable batch preview freezes a routing plan: the ticket records the canonical content fingerprint and, for every item, the exact target subscription ids and their selector generations. Committing that ticket (`POST /v1/batches/commit`, or `POST /v1/batches` with `preview_id`) re-derives the live plan under the same admission lock and compares it with the snapshot. If any item's target set differs (a target was added or removed, including a same-count reroute) or any bound target's generation changed, the whole batch is rejected with `409 preview_changed` and per-item `details.items[].changes` (`added`, `removed`, `generation_changed`); if the resubmitted content differs, the rejection is `409 preview_content_mismatch`. Live capacity and fanout are evaluated again with batch-order quota accounting, so a target that cannot absorb its share yields the usual `429 queue_pressure`/`fanout_limit` admission error with the blocked targets. Every such rejection happens before the journal frame is written and before any queue enqueue: there is no receipt, no consumed sequence, and no partial frame. Changes to subscriptions that no previewed item targets, and policy revisions, do not affect the binding and never block the commit. A rejected ticket stays valid so a transient capacity failure can be retried after queues drain; a successful commit consumes the ticket, and unknown or expired tickets answer `404 preview_unknown` or `410 preview_expired` (tickets live 10 minutes and are bounded to 256 process-local entries). Without `preview_id`, `POST /v1/batches` keeps the original live re-planning behavior. On a bound commit that passes, the batch receives one contiguous sequence range and items are enqueued and delivered in array order.
 
 ## Operator listener
 
@@ -83,6 +86,7 @@ The receipt file uses a versioned header, length-delimited checksummed frames an
 go test -count=1 ./...
 go build -trimpath -o /tmp/wakefilter ./cmd/wakefilter
 python3 -B scripts/smoke.py --binary /tmp/wakefilter
+python3 -B scripts/preview_flow.py --binary /tmp/wakefilter
 ```
 
-The build and runtime use only the Go standard library. The public smoke test runs one temporary service, uses real loopback streams, and cleans up the child and its temporary state directory.
+The build and runtime use only the Go standard library. The public smoke test runs one temporary service, uses real loopback streams, and cleans up the child and its temporary state directory. `scripts/preview_flow.py` additionally drives the preview-to-commit binding contract, drift rejection, unrelated-change pass-through, and capacity retry over real HTTP and streams.

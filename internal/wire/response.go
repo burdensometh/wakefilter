@@ -52,12 +52,22 @@ func (a *API) problem(writer http.ResponseWriter, status int, code, message stri
 func (a *API) error(writer http.ResponseWriter, err error) {
 	var request *inputError
 	var admission *relay.AdmissionError
+	var preview *relay.PreviewError
 	var validation *policy.Invalid
 	switch {
 	case errors.As(err, &request):
 		a.problem(writer, request.status, request.code, err.Error(), nil)
 	case errors.As(err, &admission):
 		a.problem(writer, http.StatusTooManyRequests, admission.Reason, err.Error(), admission)
+	case errors.As(err, &preview):
+		switch preview.Code {
+		case relay.PreviewUnknown:
+			a.problem(writer, http.StatusNotFound, preview.Code, preview.Message, preview.Details)
+		case relay.PreviewExpired:
+			a.problem(writer, http.StatusGone, preview.Code, preview.Message, preview.Details)
+		default:
+			a.problem(writer, http.StatusConflict, preview.Code, preview.Message, preview.Details)
+		}
 	case errors.As(err, &validation), errors.Is(err, relay.ErrInput), errors.Is(err, routes.ErrName):
 		a.problem(writer, http.StatusBadRequest, "invalid", err.Error(), nil)
 	case errors.Is(err, routes.ErrUnknown), errors.Is(err, journal.ErrMissing), errors.Is(err, observe.ErrUnknown), errors.Is(err, errMissingConnection):

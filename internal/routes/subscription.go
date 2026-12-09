@@ -65,6 +65,7 @@ type View struct {
 }
 
 func (s *Subscription) ID() uint64              { return s.id }
+func (s *Subscription) Generation() uint64      { return s.generation }
 func (s *Subscription) State() State            { return s.state }
 func (s *Subscription) Closed() <-chan struct{} { return s.closed }
 func (s *Subscription) Pending() int            { return s.queue.length }
