@@ -15,6 +15,8 @@ var (
 	ErrRetired       = errors.New("subscription has retired")
 	ErrGeneration    = errors.New("subscription generation changed")
 	ErrSequenceSpace = errors.New("subscription identity space exhausted")
+	ErrHandoff       = errors.New("subscription reader handoff requested")
+	ErrHandoffBusy   = errors.New("reader handoff already in progress")
 )
 
 type State string
@@ -34,6 +36,8 @@ type Subscription struct {
 	closed     chan struct{}
 	queue      queue
 	reader     uint64
+	lastTaken  uint64
+	handoff    uint64
 	stats      Counters
 	created    time.Time
 	modified   time.Time
@@ -66,6 +70,8 @@ type View struct {
 
 func (s *Subscription) ID() uint64              { return s.id }
 func (s *Subscription) State() State            { return s.state }
+func (s *Subscription) Reader() uint64          { return s.reader }
+func (s *Subscription) LastTaken() uint64       { return s.lastTaken }
 func (s *Subscription) Closed() <-chan struct{} { return s.closed }
 func (s *Subscription) Pending() int            { return s.queue.length }
 
@@ -128,8 +134,49 @@ func (s *Subscription) Attach(reader uint64) error {
 	return nil
 }
 
+// BeginHandoff marks successor as the waiting replacement while the incumbent
+// reader stays attached. A second pending handoff conflicts with the first.
+func (s *Subscription) BeginHandoff(successor uint64) error {
+	if s.state == Retired {
+		return ErrRetired
+	}
+	if s.handoff != 0 {
+		return ErrHandoffBusy
+	}
+	if s.reader == 0 {
+		return ErrOccupied
+	}
+	s.handoff = successor
+	return nil
+}
+
+// Handoff returns the waiting successor, or zero when no handoff is pending.
+func (s *Subscription) Handoff() uint64 { return s.handoff }
+
+// TransferOwnership hands the subscription to the waiting successor. It only
+// takes effect when the closing stream is the incumbent and the pending
+// successor matches, so an incumbent death and a cancelled handoff cannot
+// hand the queue to the wrong reader.
+func (s *Subscription) TransferOwnership(incumbent, successor uint64) bool {
+	if s.reader != incumbent || s.handoff != successor || successor == 0 {
+		return false
+	}
+	s.reader = successor
+	s.handoff = 0
+	s.stats.Streams++
+	return true
+}
+
+// CancelHandoff drops a waiting successor that timed out or disconnected.
+// The incumbent reader keeps the subscription untouched.
+func (s *Subscription) CancelHandoff(successor uint64) {
+	if s.handoff == successor {
+		s.handoff = 0
+	}
+}
+
 func (s *Subscription) Detach(reader uint64) {
-	if s.reader == reader {
+	if s.reader == reader && s.handoff == 0 {
 		s.reader = 0
 	}
 }
@@ -147,12 +194,16 @@ func (s *Subscription) Take(reader uint64) (Frame, bool, error) {
 	if s.state == Retired {
 		return Frame{}, false, ErrRetired
 	}
+	if s.handoff != 0 {
+		return Frame{}, false, ErrHandoff
+	}
 	if s.state == Paused {
 		return Frame{}, false, nil
 	}
 	frame, ok := s.queue.pop()
 	if ok {
 		s.stats.Dequeued++
+		s.lastTaken = frame.Event.Sequence
 	}
 	return frame, ok, nil
 }

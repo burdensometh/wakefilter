@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	ErrClosing = errors.New("relay is stopping")
-	ErrStreams = errors.New("stream capacity exhausted")
-	ErrInput   = errors.New("invalid relay input")
+	ErrClosing        = errors.New("relay is stopping")
+	ErrStreams        = errors.New("stream capacity exhausted")
+	ErrInput          = errors.New("invalid relay input")
+	ErrHandoffTimeout = errors.New("reader handoff timed out")
 )
 
 type Server struct {
@@ -23,6 +24,7 @@ type Server struct {
 	journal    *journal.Store
 	routes     *routes.Registry
 	bells      map[uint64]*wake.Bell
+	handoffs   map[uint64]*handoff
 	policy     *policy.Store
 	limits     policy.Limits
 	started    time.Time
@@ -34,18 +36,21 @@ type Server struct {
 }
 
 type Counters struct {
-	Accepted        uint64 `json:"accepted"`
-	QueuedCopies    uint64 `json:"queued_copies"`
-	NoMatch         uint64 `json:"no_match"`
-	PressureRefused uint64 `json:"pressure_refused"`
-	FanoutRefused   uint64 `json:"fanout_refused"`
-	LedgerRefused   uint64 `json:"ledger_refused"`
-	StreamsOpened   uint64 `json:"streams_opened"`
-	StreamsClosed   uint64 `json:"streams_closed"`
-	Retired         uint64 `json:"retired"`
-	Discarded       uint64 `json:"discarded"`
-	Flushed         uint64 `json:"flushed"`
-	WriteFailed     uint64 `json:"write_failed"`
+	Accepted          uint64 `json:"accepted"`
+	QueuedCopies      uint64 `json:"queued_copies"`
+	NoMatch           uint64 `json:"no_match"`
+	PressureRefused   uint64 `json:"pressure_refused"`
+	FanoutRefused     uint64 `json:"fanout_refused"`
+	LedgerRefused     uint64 `json:"ledger_refused"`
+	StreamsOpened     uint64 `json:"streams_opened"`
+	StreamsClosed     uint64 `json:"streams_closed"`
+	HandoffsCompleted uint64 `json:"handoffs_completed"`
+	HandoffsTimedOut  uint64 `json:"handoffs_timed_out"`
+	HandoffsCancelled uint64 `json:"handoffs_cancelled"`
+	Retired           uint64 `json:"retired"`
+	Discarded         uint64 `json:"discarded"`
+	Flushed           uint64 `json:"flushed"`
+	WriteFailed       uint64 `json:"write_failed"`
 }
 
 type Status struct {
@@ -65,12 +70,13 @@ func New(settings policy.Settings, receipts *journal.Store) *Server {
 	now := time.Now().UTC()
 	limits := settings.Limits
 	return &Server{
-		journal: receipts,
-		routes:  routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
-		bells:   make(map[uint64]*wake.Bell),
-		policy:  policy.NewStore(settings.Wait, now),
-		limits:  limits,
-		started: now,
+		journal:  receipts,
+		routes:   routes.New(limits.Subscriptions, limits.QueueEvents, limits.QueueBytes),
+		bells:    make(map[uint64]*wake.Bell),
+		handoffs: make(map[uint64]*handoff),
+		policy:   policy.NewStore(settings.Wait, now),
+		limits:   limits,
+		started:  now,
 	}
 }
 

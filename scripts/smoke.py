@@ -67,6 +67,111 @@ def frame(response):
     return json.loads(raw)
 
 
+def handoff_smoke(data, control):
+    """Exercise an online reader handoff on a second subscription."""
+    sub = call(data, "/v1/subscriptions", "POST", {
+        "name": "handoff",
+        "selector": {"include": ["site.handoff.**"]},
+    }, 201)
+    path = f"/v1/subscriptions/{sub['id']}"
+    destination = urllib.parse.urlsplit(data)
+
+    def connect():
+        conn = http.client.HTTPConnection(destination.hostname, destination.port, timeout=6)
+        conn.request("GET", path + "/stream")
+        response = conn.getresponse()
+        assert response.status == 200, response.status
+        return conn, response
+
+    old_conn, old_stream = connect()
+    try:
+        opened = frame(old_stream)
+        assert opened["type"] == "open" and "handoff" not in opened, opened
+        old_reader = opened["reader"]
+
+        # A second plain attach while the incumbent is online is still refused.
+        # The stream endpoint frames every response as NDJSON, so read its
+        # single error frame directly instead of expecting a bounded HTTP body.
+        refused = http.client.HTTPConnection(destination.hostname, destination.port, timeout=6)
+        try:
+            refused.request("GET", path + "/stream", headers={"Connection": "close"})
+            response = refused.getresponse()
+            body = json.loads(response.readline())
+            assert response.status == 409 and body["code"] == "conflict", body
+        finally:
+            refused.close()
+
+        # Timeout rollback against an unresponsive incumbent is covered by
+        # the Go unit tests; a healthy incumbent always drains the handoff
+        # signal promptly, so an HTTP timeout cannot be forced deterministically.
+
+        kept = call(data, "/v1/events", "POST", {
+            "topic": "site.handoff.keep", "payload": {"v": 1},
+        }, 202)
+        assert frame(old_stream)["event"]["sequence"] == kept["sequence"]
+
+        expected = [kept["sequence"]]
+        # Queue a backlog behind the incumbent before the successor arrives.
+        backlog = call(data, "/v1/batches", "POST", {"events": [
+            {"topic": "site.handoff.a", "payload": {"v": 2}},
+            {"topic": "site.handoff.b", "payload": {"v": 3}},
+        ]}, 202)
+        expected.extend(row["sequence"] for row in backlog["receipts"])
+
+        # The successor registers while backlog frames are still queued. The
+        # handoff boundary is whatever the incumbent has dequeued by then.
+        new_conn = http.client.HTTPConnection(destination.hostname, destination.port, timeout=6)
+        new_conn.request("GET", path + "/stream?handoff=true&timeout_ms=5000")
+        new_stream = new_conn.getresponse()
+        assert new_stream.status == 200, new_stream.status
+
+        # The incumbent drains whatever it still owns, then is asked to leave.
+        incumbent_seen = [kept["sequence"]]
+        while True:
+            item = frame(old_stream)
+            if item["type"] == "end":
+                ending = item
+                break
+            incumbent_seen.append(item["event"]["sequence"])
+        assert ending["reason"] == "handoff", ending
+        assert ending["handoff"]["from_reader"] == old_reader, ending
+        boundary = ending["handoff"]["last_sequence"]
+        assert boundary == incumbent_seen[-1], (boundary, incumbent_seen)
+        new_reader = ending["handoff"]["to_reader"]
+
+        new_open = frame(new_stream)
+        assert new_open["type"] == "open", new_open
+        assert new_open["reader"] == new_reader and new_open["reader"] != old_reader, new_open
+        assert new_open["handoff"] == ending["handoff"], (new_open, ending)
+
+        # The successor drains every frame the incumbent did not dequeue, in
+        # sequence order, followed by events admitted after the handoff.
+        later = call(data, "/v1/events", "POST", {
+            "topic": "site.handoff.c", "payload": {"v": 4},
+        }, 202)
+        expected.append(later["sequence"])
+        successor_seen = []
+        for _ in range(len(expected) - len(incumbent_seen)):
+            item = frame(new_stream)
+            assert item["type"] == "event", item
+            successor_seen.append(item["event"]["sequence"])
+
+        covered = incumbent_seen + successor_seen
+        assert covered == expected, (covered, expected)
+        assert len(set(covered)) == len(covered), f"duplicate sequence: {covered}"
+
+        view = call(data, path)
+        assert view["reader"] == new_reader, view
+        status = call(control, "/v1/status")
+        assert status["counters"]["handoffs_completed"] >= 1, status["counters"]
+
+        # Retiring the subscription ends the successor's stream as before.
+        call(data, path, "DELETE")
+        assert frame(new_stream) == {"type": "end", "reason": "retired"}
+    finally:
+        old_conn.close()
+
+
 def smoke(ready):
     data, control = ready["data_url"], ready["control_url"]
     sub = call(data, "/v1/subscriptions", "POST", {
@@ -132,6 +237,7 @@ def smoke(ready):
             assert frame(response) == {"type": "end", "reason": "retired"}
     finally:
         connection.close()
+    handoff_smoke(data, control)
     print(json.dumps({
         "pid": ready["pid"],
         "connection": opened["connection"],

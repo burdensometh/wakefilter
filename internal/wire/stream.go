@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,9 +12,17 @@ import (
 	"wakefilter/internal/routes"
 )
 
+const defaultHandoffTimeout = 5 * time.Second
+
+var (
+	errHandoffFlag    = errors.New("handoff must be true or false")
+	errHandoffTimeout = errors.New("timeout_ms must be between 250 and 15000")
+)
+
 type openFrame struct {
-	Type       string `json:"type"`
-	Connection uint64 `json:"connection,omitempty"`
+	Type       string             `json:"type"`
+	Connection uint64             `json:"connection,omitempty"`
+	Handoff    *relay.HandoffInfo `json:"handoff,omitempty"`
 	relay.StreamInfo
 }
 
@@ -23,8 +32,9 @@ type eventFrame struct {
 }
 
 type endFrame struct {
-	Type   string `json:"type"`
-	Reason string `json:"reason"`
+	Type    string             `json:"type"`
+	Reason  string             `json:"reason"`
+	Handoff *relay.HandoffInfo `json:"handoff,omitempty"`
 }
 
 type streamWriter struct {
@@ -44,8 +54,23 @@ func (a *API) stream(writer http.ResponseWriter, req *http.Request) {
 		a.error(writer, err)
 		return
 	}
-	stream, err := a.relay.Attach(id)
+	handoff, timeout, err := streamHandoff(req)
 	if err != nil {
+		a.error(writer, err)
+		return
+	}
+	// A handoff attachment may block until the incumbent leaves or the timeout
+	// fires; nothing is written before it returns, so failures stay clean.
+	var stream *relay.Stream
+	if handoff {
+		stream, err = a.relay.AttachHandoff(req.Context(), id, timeout)
+	} else {
+		stream, err = a.relay.Attach(id)
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return
+		}
 		a.error(writer, err)
 		return
 	}
@@ -71,13 +96,24 @@ func (a *API) stream(writer http.ResponseWriter, req *http.Request) {
 	writer.Header().Set("Content-Type", "application/x-ndjson")
 	writer.Header().Set("X-WakeFilter-Reader", strconv.FormatUint(stream.Info().Reader, 10))
 	writer.Header().Set("X-Accel-Buffering", "no")
-	if err := output.frame(openFrame{Type: "open", Connection: connectionID, StreamInfo: stream.Info()}); err != nil {
+	if err := output.frame(openFrame{
+		Type:       "open",
+		Connection: connectionID,
+		Handoff:    stream.Handoff(),
+		StreamInfo: stream.Info(),
+	}); err != nil {
 		return
 	}
 	for {
 		frame, err := stream.Next(req.Context())
 		if err != nil {
-			if errors.Is(err, routes.ErrRetired) && req.Context().Err() == nil {
+			switch {
+			case errors.Is(err, routes.ErrHandoff):
+				if info, ok := stream.CommitHandoff(); ok {
+					_ = output.frame(endFrame{Type: "end", Reason: "handoff", Handoff: &info})
+				}
+				return
+			case errors.Is(err, routes.ErrRetired) && req.Context().Err() == nil:
 				_ = output.frame(endFrame{Type: "end", Reason: "retired"})
 			}
 			return
@@ -88,6 +124,35 @@ func (a *API) stream(writer http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+}
+
+func streamHandoff(req *http.Request) (bool, time.Duration, error) {
+	values, err := query(req, "handoff", "timeout_ms")
+	if err != nil {
+		return false, 0, err
+	}
+	handoff := false
+	if values.Has("handoff") {
+		switch values.Get("handoff") {
+		case "true":
+			handoff = true
+		case "false", "":
+		default:
+			return false, 0, invalidInput(errHandoffFlag)
+		}
+	}
+	timeout := defaultHandoffTimeout
+	if values.Has("timeout_ms") {
+		ms, err := queryUint(values, "timeout_ms", 0)
+		if err != nil {
+			return false, 0, err
+		}
+		if ms < 250 || ms > 15000 {
+			return false, 0, invalidInput(errHandoffTimeout)
+		}
+		timeout = time.Duration(ms) * time.Millisecond
+	}
+	return handoff, timeout, nil
 }
 
 func (out *streamWriter) frame(item any) error {

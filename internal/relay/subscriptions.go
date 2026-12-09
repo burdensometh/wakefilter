@@ -133,6 +133,11 @@ func (s *Server) retire(id uint64, now time.Time) (Subscription, error) {
 	if err != nil {
 		return Subscription{}, err
 	}
+	if pending := s.handoffs[id]; pending != nil {
+		pending.retired = true
+		close(pending.done)
+		delete(s.handoffs, id)
+	}
 	bell := s.bells[id]
 	delete(s.bells, id)
 	result := Subscription{View: entry, Wake: bell.Stats()}

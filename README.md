@@ -39,13 +39,21 @@ curl -fsS http://127.0.0.1:7421/v1/receipts/1
 | `GET /v1/subscriptions/{id}` | Read selector generation, queue sequence range, per-generation spans, write counters, and wait state. |
 | `PUT /v1/subscriptions/{id}/selector` | Set `{expected_generation?,selector}`. The new generation applies to subsequent admissions. |
 | `PUT /v1/subscriptions/{id}/state` | Set `{"state":"paused"}` or `{"state":"active"}`. Paused subscriptions continue to accept matches and retain their connected reader. |
-| `GET /v1/subscriptions/{id}/stream` | Attach one reader and receive `open`, `event`, and on retirement an `end` frame. |
+| `GET /v1/subscriptions/{id}/stream` | Attach one reader and receive `open`, `event`, and on retirement an `end` frame. Add `?handoff=true` to wait for an online reader to hand the stream over instead of failing; `timeout_ms` (250–15000, default 5000) bounds the wait. |
 | `DELETE /v1/subscriptions/{id}` | Retire the subscription, discard its queued backlog, and terminate its stream. |
 | `GET /health` | Return data admission readiness. |
 
 Topics are dot-separated nonempty lower-case components with digits, underscores and hyphens allowed. `*` matches one component and terminal `**` matches zero or more. An exclude rule wins over includes. A match is counted once per subscription even if several expressions cover it.
 
 An event receives its sequence after all current matches have capacity and the receipt has been added to the journal. One full target rejects the publication in its entirety. Rejection consumes no sequence. Accepted events with zero target subscriptions still have a receipt. A queued entry retains the generation it matched. A selector change does not rematch old entries. Payloads are best-effort, in-memory deliveries and only receipt metadata persists. When a connection breaks during an event write, the attempted frame has an uncertain client outcome and is not put back automatically. Read identity and connection identity are in the opening frame; an event frame contains its admission sequence and match generation.
+
+### Reader handoff
+
+A subscription has one owning reader at a time. A replacement process opens `GET /v1/subscriptions/{id}/stream?handoff=true` while the incumbent is connected. The request blocks without writing a response until the incumbent releases the stream or the timeout elapses; a second concurrent handoff gets `409 conflict`, and a timeout returns `504 handoff_timeout`.
+
+Once a handoff is registered the queue stops handing frames to the incumbent, which is woken and finishes with an `end` frame carrying `reason:"handoff"` and a `handoff` object (`from_reader`, `to_reader`, `last_sequence`). Ownership then moves to the successor inside the same process: its `open` frame repeats the same `handoff` object and it drains the unchanged queue from `last_sequence + 1`. Because the boundary is set only after the incumbent's last dequeue and the queue itself is never replaced, the two readers' confirmed frames together cover every accepted pending event in sequence order, with no sequence confirmed twice.
+
+If the successor times out or disconnects before the incumbent commits, the pending handoff is rolled back and the incumbent keeps reading on its original connection as though nothing happened. If the incumbent connection breaks while a successor waits, ownership transfers to that successor. Retiring a subscription wakes a waiting successor with an `end`/retirement error. Other subscriptions and their deliveries are unaffected throughout, and no process restart is involved. The status counters report `handoffs_completed`, `handoffs_timed_out`, and `handoffs_cancelled`.
 
 ## Operator listener
 
