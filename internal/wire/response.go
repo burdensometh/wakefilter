@@ -58,14 +58,25 @@ func (a *API) error(writer http.ResponseWriter, err error) {
 		a.problem(writer, request.status, request.code, err.Error(), nil)
 	case errors.As(err, &admission):
 		a.problem(writer, http.StatusTooManyRequests, admission.Reason, err.Error(), admission)
-	case errors.As(err, &validation), errors.Is(err, relay.ErrInput), errors.Is(err, routes.ErrName):
+	case errors.As(err, &validation), errors.Is(err, relay.ErrInput), errors.Is(err, routes.ErrName),
+		errors.Is(err, observe.ErrIntervalSpec):
 		a.problem(writer, http.StatusBadRequest, "invalid", err.Error(), nil)
-	case errors.Is(err, routes.ErrUnknown), errors.Is(err, journal.ErrMissing), errors.Is(err, observe.ErrUnknown), errors.Is(err, errMissingConnection):
+	case errors.Is(err, routes.ErrUnknown), errors.Is(err, journal.ErrMissing), errors.Is(err, observe.ErrUnknown),
+		errors.Is(err, observe.ErrIntervalUnknown), errors.Is(err, observe.ErrIntervalPoint),
+		errors.Is(err, errMissingConnection):
 		a.problem(writer, http.StatusNotFound, "not_found", err.Error(), nil)
-	case errors.Is(err, journal.ErrGone), errors.Is(err, observe.ErrExpired), errors.Is(err, policy.ErrExpired), errors.Is(err, errExpiredConnection):
+	case errors.Is(err, journal.ErrGone), errors.Is(err, observe.ErrExpired), errors.Is(err, policy.ErrExpired),
+		errors.Is(err, observe.ErrIntervalExpired), errors.Is(err, errExpiredConnection):
 		a.problem(writer, http.StatusGone, "expired", err.Error(), nil)
 	case errors.Is(err, observe.ErrIncomparable), errors.Is(err, observe.ErrSeriesSize):
 		a.problem(writer, http.StatusUnprocessableEntity, "incomparable", err.Error(), nil)
+	case errors.Is(err, observe.ErrIntervalQuota):
+		writer.Header().Set("Retry-After", "1")
+		a.problem(writer, http.StatusTooManyRequests, "interval_quota", err.Error(), nil)
+	case errors.Is(err, observe.ErrIntervalFull):
+		a.problem(writer, http.StatusConflict, "interval_sample_capacity", err.Error(), nil)
+	case errors.Is(err, observe.ErrIntervalClosed):
+		a.problem(writer, http.StatusConflict, "interval_closed", err.Error(), nil)
 	case errors.Is(err, routes.ErrGeneration), errors.Is(err, routes.ErrOccupied), errors.Is(err, policy.ErrConflict):
 		a.problem(writer, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, relay.ErrClosing), errors.Is(err, relay.ErrStreams), errors.Is(err, routes.ErrLimit):

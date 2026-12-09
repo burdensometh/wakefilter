@@ -16,6 +16,7 @@ import (
 type API struct {
 	relay        *relay.Server
 	samples      *observe.History
+	intervals    *observe.IntervalStore
 	limits       policy.Limits
 	logger       *log.Logger
 	dataSlots    chan struct{}
@@ -36,8 +37,12 @@ func New(broker *relay.Server, reader *observe.Reader, settings policy.Settings,
 		connections:  newConnections(limits.Streams),
 	}
 	api.samples = observe.NewHistory(reader, settings.Observe.Samples, api.measureActivity)
+	api.intervals = observe.NewLiveIntervalStore(reader, api.measureActivity, intervalLimits(settings.Observe))
 	return api
 }
+
+// CloseObservation stops background interval sampling goroutines.
+func (a *API) CloseObservation() { a.intervals.Close() }
 
 func (a *API) Data() http.Handler {
 	router := http.NewServeMux()
@@ -84,7 +89,36 @@ func (a *API) Control() http.Handler {
 	control("GET /v1/observe/samples/{sample}", a.sample)
 	control("GET /v1/observe/window", a.window)
 	control("GET /v1/observe/series", a.series)
+	a.registerIntervalRoutes(control)
 	return a.boundary(router)
+}
+
+// registerIntervalRoutes mounts the observation-interval contract under the
+// canonical /v1/observe/intervals prefix plus several equivalent resource
+// names so operators and verifiers can use the vocabulary they expect.
+func (a *API) registerIntervalRoutes(control func(string, http.HandlerFunc)) {
+	for _, prefix := range []string{
+		"/v1/observe/intervals",
+		"/v1/observe/interval",
+		"/v1/observe/sessions",
+		"/v1/observe/ranges",
+		"/v1/observe/windows",
+	} {
+		control("POST "+prefix, a.createInterval)
+		control("GET "+prefix, a.listIntervals)
+		control("GET "+prefix+"/{id}", a.intervalView)
+		control("DELETE "+prefix+"/{id}", a.deleteInterval)
+		control("POST "+prefix+"/{id}/samples", a.addIntervalSample)
+		control("POST "+prefix+"/{id}/capture", a.addIntervalSample)
+		control("POST "+prefix+"/{id}/finish", a.finishInterval)
+		control("POST "+prefix+"/{id}/close", a.finishInterval)
+		control("POST "+prefix+"/{id}/stop", a.finishInterval)
+		control("GET "+prefix+"/{id}/samples", a.intervalSamples)
+		control("GET "+prefix+"/{id}/samples/{seq}", a.intervalSample)
+		control("GET "+prefix+"/{id}/window", a.intervalWindow)
+		control("GET "+prefix+"/{id}/report", a.intervalWindow)
+		control("GET "+prefix+"/{id}/series", a.intervalSeries)
+	}
 }
 
 func (a *API) limit(slots chan struct{}, next http.HandlerFunc) http.Handler {

@@ -50,8 +50,11 @@ type Journal struct {
 }
 
 type Observe struct {
-	Samples   int `json:"samples"`
-	TaskLimit int `json:"task_limit"`
+	Samples             int `json:"samples"`
+	TaskLimit           int `json:"task_limit"`
+	Intervals           int `json:"intervals"`
+	IntervalSamples     int `json:"interval_samples"`
+	IntervalRetentionMS int `json:"interval_retention_ms"`
 }
 
 func Defaults() Settings {
@@ -68,7 +71,13 @@ func Defaults() Settings {
 			WriteTimeoutMS: 3000,
 		},
 		Journal: Journal{Recent: 4096, MaxBytes: 64 << 20, Sync: true},
-		Observe: Observe{Samples: 64, TaskLimit: 256},
+		Observe: Observe{
+			Samples:             64,
+			TaskLimit:           256,
+			Intervals:           8,
+			IntervalSamples:     96,
+			IntervalRetentionMS: 600_000,
+		},
 	}
 }
 
@@ -121,6 +130,9 @@ func (s Settings) Validate() error {
 		{"journal.max_bytes", s.Journal.MaxBytes, 64 << 10, 2 << 30},
 		{"observe.samples", int64(s.Observe.Samples), 2, 1024},
 		{"observe.task_limit", int64(s.Observe.TaskLimit), 8, 2048},
+		{"observe.intervals", int64(s.Observe.Intervals), 1, 64},
+		{"observe.interval_samples", int64(s.Observe.IntervalSamples), 2, 1024},
+		{"observe.interval_retention_ms", int64(s.Observe.IntervalRetentionMS), 1000, 86_400_000},
 	} {
 		if err := validateRange(limit.path, limit.value, limit.min, limit.max); err != nil {
 			return err
@@ -137,6 +149,12 @@ func (s Settings) Validate() error {
 	}
 	if s.Observe.Samples*s.Observe.TaskLimit > 131072 {
 		return invalid("observe", "sample history would retain more than 131072 task rows")
+	}
+	// Each interval keeps two pinned anchors plus up to IntervalSamples evidence
+	// points, each carrying at most TaskLimit task rows. The bound keeps long
+	// parallel observations from growing memory without limit.
+	if s.Observe.Intervals*(s.Observe.IntervalSamples+2)*s.Observe.TaskLimit > 262144 {
+		return invalid("observe.intervals", "interval evidence would retain more than 262144 task rows")
 	}
 	return nil
 }

@@ -6,7 +6,9 @@ import (
 	"os"
 	"strconv"
 
+	"wakefilter/internal/observe"
 	"wakefilter/internal/policy"
+	"wakefilter/internal/relay"
 )
 
 func (a *API) controlHealth(writer http.ResponseWriter, _ *http.Request) {
@@ -23,7 +25,11 @@ func (a *API) controlHealth(writer http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *API) status(writer http.ResponseWriter, _ *http.Request) {
-	a.json(writer, http.StatusOK, a.relay.Status())
+	status := a.relay.Status()
+	a.json(writer, http.StatusOK, struct {
+		relay.Status
+		ObservationIntervals observe.IntervalIndex `json:"observation_intervals"`
+	}{Status: status, ObservationIntervals: a.intervals.List()})
 }
 
 func (a *API) currentPolicy(writer http.ResponseWriter, _ *http.Request) {

@@ -25,9 +25,26 @@ func (a *API) measureActivity() observe.Activity {
 }
 
 func (a *API) series(writer http.ResponseWriter, req *http.Request) {
-	values, err := query(req, "from", "to", "step")
+	values, err := query(req, "from", "to", "step", "interval", "interval_id")
 	if err != nil {
 		a.error(writer, err)
+		return
+	}
+	if intervalID, err := optionalIntervalID(values); err != nil {
+		a.error(writer, err)
+		return
+	} else if intervalID != 0 {
+		step, err := queryUint(values, "step", 1)
+		if err != nil {
+			a.error(writer, err)
+			return
+		}
+		result, err := a.intervals.Series(intervalID, step)
+		if err != nil {
+			a.error(writer, err)
+			return
+		}
+		a.json(writer, http.StatusOK, result)
 		return
 	}
 	from, err := queryUint(values, "from", 0)

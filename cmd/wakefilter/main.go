@@ -119,6 +119,7 @@ func run(ctx context.Context, opts options, output io.Writer, logger *log.Logger
 	defer cancel()
 	result = errors.Join(result, stopHTTP(shutdown, dataServer, controlServer))
 	serving.Wait()
+	api.CloseObservation()
 	return result
 }
 

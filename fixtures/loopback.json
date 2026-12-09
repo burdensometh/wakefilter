@@ -18,6 +18,9 @@
   },
   "observe": {
     "samples": 48,
-    "task_limit": 128
+    "task_limit": 128,
+    "intervals": 4,
+    "interval_samples": 32,
+    "interval_retention_ms": 60000
   }
 }
